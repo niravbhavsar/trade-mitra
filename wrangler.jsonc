@@ -1,10 +1,5 @@
 {
   "name": "market-nirav",
   "compatibility_date": "2026-10-30",
-  "main": "./dist/worker/index.js",
-  "assets": {
-    "directory": ".",
-    "binding": "ASSETS",
-    "not_found_handling": "single-page-application"  // ← NEW: replaces _redirects SPA fallback
-  }
+  "pages_build_output_dir": "."
 }

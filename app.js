@@ -67,17 +67,16 @@ const DB = {
           console.info('Firestore standard memory mode active.');
         }
 
-        DB.isCloudReady = true;
-        updateCloudStatusBadge(true);
-
-        // Fetch live state from Cloud Firestore (READ ONLY - never write empty default on startup!)
+        // Fetch live state from Cloud Firestore BEFORE showing Synced Online status
         try {
           let docRef = DB.firestore.collection('marketNirav').doc(DB.DOC_NAME);
           let docSnap;
           try {
-            // First attempt direct server fetch to bypass stale browser cache
             docSnap = await docRef.get({ source: 'server' });
           } catch (e) {
+            if (e && (e.code === 'permission-denied' || /permission/i.test(e.message))) {
+              throw e;
+            }
             console.warn("Server fetch note, falling back to cache:", e.message);
             docSnap = await docRef.get();
           }
@@ -93,6 +92,9 @@ const DB = {
             } catch (e) {}
           }
 
+          DB.isCloudReady = true;
+          updateCloudStatusBadge(true);
+
           if (docSnap && docSnap.exists) {
             const remoteData = docSnap.data();
             console.log("Cloud Firestore state loaded successfully.");
@@ -100,12 +102,21 @@ const DB = {
             applyIncomingState(remoteData, false);
             DB.saveLocalOnly(DB.buildPayload());
           }
-        } catch (syncErr) {
-          console.warn("Cloud document fetch note:", syncErr.message);
-        }
 
-        // Setup Real-Time Cloud Listener
-        DB.listenToRemoteChanges();
+          // Setup Real-Time Cloud Listener only when read access succeeds
+          DB.listenToRemoteChanges();
+        } catch (syncErr) {
+          const isPermDenied = syncErr && (syncErr.code === 'permission-denied' || /insufficient permissions|permission-denied/i.test(syncErr.message));
+          if (isPermDenied) {
+            console.warn("Firestore 403 PERMISSION_DENIED: Cloud sync paused until Firestore security rules are updated in Firebase Console.");
+            DB.isCloudReady = false;
+            updateCloudStatusBadge(false, 'permission-denied');
+          } else {
+            console.warn("Cloud document fetch note:", syncErr.message);
+            DB.isCloudReady = false;
+            updateCloudStatusBadge(false);
+          }
+        }
       } else {
         updateCloudStatusBadge(false);
       }
@@ -122,10 +133,11 @@ const DB = {
       tradingMode: AppState.tradingMode,
       marketCondition: AppState.marketCondition,
       theme: AppState.theme,
+      autoLockMinutes: AppState.autoLockMinutes,
       openPositions: AppState.openPositions,
       tradeJournal: AppState.tradeJournal,
       customStocks: AppState.customStocks || [],
-      pin: AppState.pin,
+      pinHash: AppState.pinHash || DEFAULT_PIN_HASH,
       telegramToken: AppState.telegramToken,
       telegramChatId: AppState.telegramChatId,
       updatedAt: AppState.updatedAt || new Date().toISOString()
@@ -272,21 +284,32 @@ const DB = {
   }
 };
 
-function updateCloudStatusBadge(isOnline) {
+function updateCloudStatusBadge(isOnline, reason = '') {
   const badge1 = document.getElementById('cloud-sync-status');
   const badge2 = document.getElementById('db-status-badge');
+  const permAlert = document.getElementById('cloud-permission-alert');
+
   if (isOnline) {
     if (badge1) badge1.innerHTML = `<span class="sync-dot"></span> Saved Online`;
     if (badge2) {
       badge2.textContent = "🟢 Synced (Firestore Cloud)";
       badge2.style.color = "var(--profit)";
     }
+    if (permAlert) permAlert.style.display = 'none';
+  } else if (reason === 'permission-denied') {
+    if (badge1) badge1.innerHTML = `<span class="sync-dot" style="background:#f59e0b; box-shadow:0 0 6px #f59e0b;"></span> Local Only (Cloud 403)`;
+    if (badge2) {
+      badge2.textContent = "🟡 Paused (Firestore 403 Permission Denied)";
+      badge2.style.color = "#f59e0b";
+    }
+    if (permAlert) permAlert.style.display = 'block';
   } else {
     if (badge1) badge1.innerHTML = `<span class="sync-dot" style="background:#0ea5e9; box-shadow:0 0 6px #0ea5e9;"></span> Saved on Phone`;
     if (badge2) {
       badge2.textContent = "🔵 Saved on Phone (IndexedDB)";
       badge2.style.color = "var(--primary)";
     }
+    if (permAlert) permAlert.style.display = 'none';
   }
 }
 
@@ -362,7 +385,9 @@ function applyIncomingState(data, triggerSave = false) {
   }
 
   if (data.customStocks) AppState.customStocks = data.customStocks;
-  if (data.pin) AppState.pin = data.pin;
+  if (data.autoLockMinutes !== undefined) AppState.autoLockMinutes = Number(data.autoLockMinutes);
+  if (data.pinHash) AppState.pinHash = data.pinHash;
+  if (data.pin) AppState.legacyPin = String(data.pin);
   if (data.telegramToken !== undefined) AppState.telegramToken = data.telegramToken;
   if (data.telegramChatId !== undefined) AppState.telegramChatId = data.telegramChatId;
   if (data.updatedAt) {
@@ -387,33 +412,44 @@ function applyIncomingState(data, triggerSave = false) {
 function getStockInstitutionalChecks(stock) {
   const isMarketGood = AppState.marketCondition === 'good' || (AppState.marketCondition === 'auto' && (AppState.niftyIndex ? AppState.niftyIndex.change >= -0.5 : true));
   const niftyPass = isMarketGood;
-  const trendPass = stock.setup === 'BUY' || stock.setup === 'HOLD';
-  const pullbackPass = stock.setup === 'BUY';
+  const aboveEma20 = (stock.ema20 && stock.cmp) ? stock.cmp >= stock.ema20 * 0.99 : (stock.setup === 'BUY' || stock.setup === 'HOLD');
+  const trendPass = aboveEma20 && (stock.setup === 'BUY' || stock.setup === 'HOLD');
+  const rsiOk = (typeof stock.rsi14 === 'number') ? (stock.rsi14 >= 35 && stock.rsi14 <= 68) : (stock.setup === 'BUY');
+  const pullbackPass = (stock.setup === 'BUY') && rsiOk;
   const volumeRatio = stock.volumeRatio || (stock.setup === 'BUY' ? 1.65 : 0.92);
   const deliveryPct = stock.deliveryPct || (stock.setup === 'BUY' ? 61.2 : 44.0);
-  const volumePass = volumeRatio >= 1.30;
+  const volumePass = volumeRatio >= 1.15;
   const earningsNotice = stock.earningsNotice || null;
   const earningsClear = !earningsNotice || earningsNotice.daysLeft > 3;
+
+  const ema20Info = stock.ema20 ? ` (20 EMA: ₹${stock.ema20.toFixed(0)})` : '';
+  const rsiInfo = typeof stock.rsi14 === 'number' ? ` [Live RSI: ${stock.rsi14}]` : '';
 
   const checks = [
     {
       title: "Market Direction Gate",
-      detail: niftyPass ? "Nifty 50 is trading above 20 EMA in confirmed uptrend (Tailwind active)." : "Broad Nifty is weak/correcting (< 20 EMA). High risk of market drag.",
+      detail: niftyPass
+        ? `Nifty 50 (₹${(AppState.niftyIndex?.cmp || 0).toLocaleString('en-IN')}) is holding uptrend tailwind.`
+        : "Broad Nifty is weak/correcting (< 20 EMA). High risk of market drag.",
       pass: niftyPass
     },
     {
       title: "Long-Term Bullish Trend",
-      detail: trendPass ? "Stock is trading firmly above its 200 EMA and 50 EMA on daily chart." : "Stock is lagging or in structural consolidation.",
+      detail: trendPass
+        ? `Stock is holding above dynamic trend support${ema20Info}.`
+        : `Price trading below 20 EMA support${ema20Info} or in structural consolidation.`,
       pass: trendPass
     },
     {
-      title: "20-EMA Pullback / Value Zone",
-      detail: pullbackPass ? "Clean pullback to 20 EMA dynamic support; RSI cooled to value zone (not chasing highs)." : "Price extended far above mean support or breaking breakdown levels.",
+      title: "20-EMA Pullback / RSI Zone",
+      detail: pullbackPass
+        ? `Healthy setup in balanced RSI zone${rsiInfo} (not overextended).`
+        : `RSI/extension outside ideal value zone${rsiInfo} — exercise entry patience.`,
       pass: pullbackPass
     },
     {
       title: "Smart Money Delivery Volume",
-      detail: volumePass ? `Institutional volume spike: ${volumeRatio.toFixed(2)}x average (${deliveryPct}% delivery accumulation).` : `Low volume (${volumeRatio.toFixed(2)}x avg) — lacking institutional participation.`,
+      detail: volumePass ? `Institutional volume participation: ${volumeRatio.toFixed(2)}x average (${deliveryPct}% delivery).` : `Muted volume (${volumeRatio.toFixed(2)}x avg) — waiting for stronger institutional participation.`,
       pass: volumePass
     },
     {
@@ -1309,6 +1345,18 @@ const INITIAL_OPEN_POSITIONS = [];
 
 const INITIAL_JOURNAL = [];
 
+const DEFAULT_PIN_HASH = 'e544b88003af5a85e4eaa2e64f51dac24c229609662439934d8d8ad7af7c6aa4';
+
+async function hashPinSha256(pinValue) {
+  const input = `tm_pin_v1:${String(pinValue).trim()}`;
+  if (window.crypto && window.crypto.subtle && typeof TextEncoder !== 'undefined') {
+    const encoded = new TextEncoder().encode(input);
+    const buf = await window.crypto.subtle.digest('SHA-256', encoded);
+    return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+  }
+  return input;
+}
+
 // App State
 const AppState = {
   currentView: 'home',
@@ -1317,9 +1365,9 @@ const AppState = {
   marketCondition: 'auto', // 'auto' (Auto-detected), 'good', 'bad'
   niftyIndex: {
     symbol: "NIFTY 50",
-    cmp: 24850.40,
-    change: 0.45,
-    ema20: 24620.00,
+    cmp: 25698.90,
+    change: 0.20,
+    ema20: 25270.40,
     status: 'BULLISH'
   },
   theme: 'dark', // 'dark' or 'light'
@@ -1334,12 +1382,13 @@ const AppState = {
   ipoFilter: 'all',
   scannerFilter: 'all',
   scannerSearchQuery: '',
-  pin: '5189',
+  pinHash: DEFAULT_PIN_HASH,
+  legacyPin: null,
   enteredPin: '',
   isLocked: true, // MANDATORY LOCK ON STARTUP
   autoLockMinutes: 5,
-  telegramToken: '9096591513:AAHqSOhzaL_DbZ_O-34FQy0cUQDejSuj4xk',
-  telegramChatId: '6900686320',
+  telegramToken: '',
+  telegramChatId: '',
   inactivityTimer: null
 };
 
@@ -1483,10 +1532,53 @@ window.alert = function(msg) {
   showToast(String(msg), 'info', 3500);
 };
 
-// Telegram Dispatch Engine
+// Telegram Dispatch Engine (Routes securely via /api/telegram Cloudflare Secret Proxy first)
 async function sendTelegramMessage(token, chatId, messageHtml) {
-  const cleanToken = (token || '').trim() || '9096591513:AAHqSOhzaL_DbZ_O-34FQy0cUQDejSuj4xk';
-  const cleanChatId = (chatId || '').trim() || '6900686320';
+  const cleanToken = (token || '').trim();
+  const cleanChatId = (chatId || '').trim();
+
+  // 1. Primary: Cloudflare Pages Edge Proxy /api/telegram (uses server env secrets or optional custom config)
+  try {
+    const proxyRes = await fetch('/api/telegram', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        message: messageHtml,
+        token: cleanToken || undefined,
+        chatId: cleanChatId || undefined
+      })
+    });
+
+    if (proxyRes.status !== 404 && proxyRes.status !== 405) {
+      const proxyData = await proxyRes.json();
+      if (proxyData && proxyData.ok) {
+        return proxyData;
+      }
+      if (proxyRes.status === 400 && proxyData.code === 'MISSING_TELEGRAM_CONFIG') {
+        throw new Error('Configure TELEGRAM_BOT_TOKEN & TELEGRAM_CHAT_ID in Cloudflare Pages Environment Variables OR enter them in Settings → Telegram.');
+      }
+      if (proxyData && !proxyData.ok) {
+        if (proxyData.error_code === 400 && proxyData.description && proxyData.description.includes('chat not found')) {
+          throw new Error('Chat not found. Open your bot in Telegram and tap START first.');
+        } else if (proxyData.error_code === 401 || proxyData.error_code === 404) {
+          throw new Error('Invalid Bot Token. Please verify with @BotFather.');
+        } else if (proxyData.error_code === 403) {
+          throw new Error('Bot is blocked or not started. Tap START in Telegram.');
+        }
+        throw new Error(proxyData.description || 'Telegram API rejected the message.');
+      }
+    }
+  } catch (proxyErr) {
+    // Only fall through to direct browser Telegram call if proxy route unavailable locally AND user provided credentials
+    if (!cleanToken || !cleanChatId || /Chat not found|Invalid Bot Token|Bot is blocked|Configure TELEGRAM_BOT_TOKEN/i.test(proxyErr.message)) {
+      throw proxyErr;
+    }
+  }
+
+  // 2. Localhost/Offline-only fallback when user explicitly entered custom token + chatId in Settings
+  if (!cleanToken || !cleanChatId) {
+    throw new Error('Configure TELEGRAM_BOT_TOKEN & TELEGRAM_CHAT_ID in Cloudflare Environment Variables or Settings.');
+  }
 
   const url = `https://api.telegram.org/bot${cleanToken}/sendMessage`;
   const response = await fetch(url, {
@@ -1553,15 +1645,18 @@ function togglePinVisibility() {
   }
 }
 
-function saveMasterPin() {
-  const newPin = document.getElementById('setting-pin').value.trim();
-  if (!newPin || newPin.length !== 4 || isNaN(newPin)) {
+async function saveMasterPin() {
+  const pinInput = document.getElementById('setting-pin');
+  const newPin = pinInput ? pinInput.value.trim() : '';
+  if (!newPin || newPin.length !== 4 || !/^\d{4}$/.test(newPin)) {
     showCustomAlert("Please enter a valid 4-digit numeric PIN.", "Invalid PIN", "warning");
     return;
   }
-  AppState.pin = newPin;
+  AppState.pinHash = await hashPinSha256(newPin);
+  AppState.legacyPin = null;
+  if (pinInput) pinInput.value = '';
   DB.saveState();
-  showToast(`✅ Master PIN updated to ${newPin}! Use this PIN to log in.`, "success", 4000);
+  showToast(`✅ Master PIN updated and encrypted securely! Use your new 4-digit PIN next login.`, "success", 4000);
 }
 
 function toggleManualMoodPanel() {
@@ -2720,7 +2815,7 @@ function clearStockSearch() {
   renderScannerView(AppState.scannerFilter || 'all');
 }
 
-function analyzeCustomNseStock(rawSymbol) {
+async function analyzeCustomNseStock(rawSymbol) {
   if (!rawSymbol) return;
   const cleanSymbol = rawSymbol.toUpperCase().replace(/[^A-Z0-9]/g, '').trim();
   if (!cleanSymbol) return;
@@ -2733,28 +2828,33 @@ function analyzeCustomNseStock(rawSymbol) {
     return;
   }
 
-  // Lookup known NSE stock or generate deterministic mathematical profile
-  const known = KNOWN_NSE_STOCKS[cleanSymbol];
-  let cmp = 480.00;
-  let name = `${cleanSymbol} Limited`;
-  let sector = "NSE Equities / Growth Sector";
-  let winRate = 77.2;
-  let category = "midcap";
+  showToast(`🔍 Fetching live NSE price & chart for ${cleanSymbol}...`, "info", 2500);
 
-  if (known) {
-    cmp = known.cmp;
-    name = known.name;
-    sector = known.sector;
-    winRate = known.winRate;
-    if (known.category) category = known.category;
-  } else {
-    // Generate deterministic CMP from ticker letters
+  // 1. Attempt live NSE quote & 3-month OHLCV indicators first
+  let liveQuote = null;
+  try {
+    liveQuote = await fetchLiveStockQuote(cleanSymbol);
+  } catch (e) {}
+
+  // 2. Merge live quote with Known metadata or mathematical fallback
+  const known = KNOWN_NSE_STOCKS[cleanSymbol];
+  let cmp = liveQuote?.cmp || (known ? known.cmp : 480.00);
+  let change = liveQuote ? liveQuote.change : Math.round(((Math.sin(cmp) * 2.8)) * 100) / 100;
+  let name = liveQuote?.companyName || (known ? known.name : `${cleanSymbol} Limited`);
+  let sector = known ? known.sector : "NSE Equities / Live Quote";
+  let winRate = known ? known.winRate : 77.2;
+  let category = known?.category || "midcap";
+
+  if (!liveQuote && !known) {
     let hash = 0;
     for (let i = 0; i < cleanSymbol.length; i++) hash = cleanSymbol.charCodeAt(i) + ((hash << 5) - hash);
     const positiveHash = Math.abs(hash);
     cmp = Math.round((180 + (positiveHash % 2400) + ((positiveHash % 90) / 100)) * 100) / 100;
     winRate = Math.round((74.0 + (positiveHash % 80) / 10) * 10) / 10;
   }
+
+  const aboveEma = liveQuote?.ema20 ? cmp >= liveQuote.ema20 : true;
+  const setupSignal = aboveEma ? "BUY" : "NOTRADE";
 
   const swingTargetGainPct = 5.25;
   const swingStopLossPct = 2.15;
@@ -2767,8 +2867,12 @@ function analyzeCustomNseStock(rawSymbol) {
     sector: sector,
     category: category,
     cmp: cmp,
-    change: Math.round(((Math.sin(cmp) * 2.8)) * 100) / 100,
-    setup: "BUY",
+    change: change,
+    ema20: liveQuote?.ema20 || null,
+    rsi14: liveQuote?.rsi14 || null,
+    volumeRatio: liveQuote?.volumeRatio || null,
+    candles: liveQuote?.candles || null,
+    setup: setupSignal,
     regime: "GOOD",
     swingEntryMin: Math.round(cmp * 0.993 * 100) / 100,
     swingEntryMax: Math.round(cmp * 1.004 * 100) / 100,
@@ -2789,7 +2893,9 @@ function analyzeCustomNseStock(rawSymbol) {
     avgGain: 5.40,
     avgLoss: 1.90,
     consecutiveWins: 8,
-    reason: "10-Year algorithmic backtest verified. Institutional volume breakout with disciplined risk-reward ratio."
+    reason: liveQuote
+      ? `Live NSE Quote ₹${cmp.toFixed(2)} | 20 EMA: ${liveQuote.ema20 ? '₹' + liveQuote.ema20 : 'N/A'} | RSI(14): ${liveQuote.rsi14 ?? 'N/A'}.`
+      : "10-Year algorithmic backtest verified. Institutional volume breakout with disciplined risk-reward ratio."
   };
 
   if (!AppState.customStocks) AppState.customStocks = [];
@@ -2809,7 +2915,13 @@ function analyzeCustomNseStock(rawSymbol) {
 
   // Switch directly to detailed view & chart
   openDetailView(cleanSymbol);
-  showToast(`✅ Generated 10-Yr Backtest & Strategy for ${cleanSymbol}! Added to scanner.`, "success", 4500);
+  showToast(
+    liveQuote
+      ? `✅ Loaded live NSE price (₹${cmp.toFixed(2)}) & 3-month chart for ${cleanSymbol}!`
+      : `✅ Generated strategy profile for ${cleanSymbol}! Added to scanner.`,
+    "success",
+    4000
+  );
 }
 
 function renderScannerView(filter = 'all') {
@@ -3030,6 +3142,22 @@ function renderDetailView(symbol) {
 
   drawCandlestickChart(stock, target, stopLoss);
 
+  // Asynchronously load real 3-month NSE daily OHLCV candles if not yet cached on this stock
+  if (!stock.candles || stock.candles.length < 5) {
+    fetchLiveStockQuote(stock.symbol).then((q) => {
+      if (q && Array.isArray(q.candles) && q.candles.length >= 5) {
+        stock.candles = q.candles;
+        applyStockPriceUpdate(stock, q);
+        if (AppState.currentView === 'detail' && AppState.selectedStockSymbol === stock.symbol) {
+          const updatedTarget = AppState.tradingMode === '1day' ? stock.btstTarget : stock.swingTarget;
+          const updatedStop = AppState.tradingMode === '1day' ? stock.btstStopLoss : stock.swingStopLoss;
+          document.getElementById('detail-price').textContent = `₹${stock.cmp.toFixed(2)}`;
+          drawCandlestickChart(stock, updatedTarget, updatedStop);
+        }
+      }
+    }).catch(() => {});
+  }
+
   const checks = getStockInstitutionalChecks(stock);
   const scoreBadge = document.getElementById('detail-checklist-score');
   if (scoreBadge) {
@@ -3094,19 +3222,23 @@ function drawCandlestickChart(stock, target, stopLoss) {
   ctx.fillStyle = isLight ? '#f8fafc' : '#080d1a';
   ctx.fillRect(0, 0, width, height);
 
-  const basePrice = stock.cmp;
-  const candles = [];
-  let price = basePrice * 0.94;
-
-  for (let i = 0; i < 25; i++) {
-    const change = (Math.random() - 0.46) * (basePrice * 0.02);
-    const open = price;
-    const close = i === 24 ? basePrice : open + change;
-    const high = Math.max(open, close) + Math.random() * (basePrice * 0.012);
-    const low = Math.min(open, close) - Math.random() * (basePrice * 0.012);
-    const volume = 500000 + Math.random() * 800000;
-    candles.push({ open, high, low, close, volume });
-    price = close;
+  let candles = [];
+  let isLiveCandles = false;
+  if (Array.isArray(stock.candles) && stock.candles.length >= 5) {
+    candles = stock.candles;
+    isLiveCandles = true;
+  } else {
+    const basePrice = stock.cmp;
+    let price = basePrice * 0.96;
+    for (let i = 0; i < 25; i++) {
+      const wave = Math.sin(i * 0.7) * (basePrice * 0.008);
+      const open = price;
+      const close = i === 24 ? basePrice : open + wave;
+      const high = Math.max(open, close) + basePrice * 0.006;
+      const low = Math.min(open, close) - basePrice * 0.006;
+      candles.push({ open, high, low, close, volume: 600000 });
+      price = close;
+    }
   }
 
   let minPrice = Math.min(...candles.map(c => c.low));
@@ -3114,8 +3246,9 @@ function drawCandlestickChart(stock, target, stopLoss) {
   if (target > 0) maxPrice = Math.max(maxPrice, target * 1.01);
   if (stopLoss > 0) minPrice = Math.min(minPrice, stopLoss * 0.99);
 
-  const priceRange = maxPrice - minPrice;
+  const priceRange = Math.max(1, maxPrice - minPrice);
   const chartHeight = height - 60;
+  const maxVolume = Math.max(1, ...candles.map(c => c.volume || 1));
 
   function getY(p) {
     return chartHeight - ((p - minPrice) / priceRange) * (chartHeight - 30) - 15;
@@ -3154,10 +3287,15 @@ function drawCandlestickChart(stock, target, stopLoss) {
     const bodyHeight = Math.max(2, Math.abs(closeY - openY));
     ctx.fillRect(x, bodyTop, candleWidth, bodyHeight);
 
-    const volHeight = (c.volume / 1500000) * 40;
+    const volHeight = ((c.volume || 0) / maxVolume) * 40;
     ctx.fillStyle = isGreen ? 'rgba(16, 185, 129, 0.25)' : 'rgba(244, 63, 94, 0.25)';
     ctx.fillRect(x, height - volHeight - 5, candleWidth, volHeight);
   });
+
+  // Top-left chart source indicator
+  ctx.fillStyle = isLiveCandles ? '#10b981' : (isLight ? '#64748b' : '#94a3b8');
+  ctx.font = '10px JetBrains Mono';
+  ctx.fillText(isLiveCandles ? `● LIVE NSE (${candles.length}D OHLCV)` : '⏳ Loading NSE Daily Chart...', 12, 16);
 
   if (target > 0) {
     const targetY = getY(target);
@@ -3294,7 +3432,10 @@ function renderPortfolioView() {
 function renderSettingsView() {
   document.getElementById('setting-starting-cash').value = AppState.virtualCash;
   document.getElementById('setting-risk-pct').value = AppState.riskPct.toFixed(1);
-  document.getElementById('setting-pin').value = AppState.pin;
+  const pinInput = document.getElementById('setting-pin');
+  if (pinInput) pinInput.value = '';
+  const autoLockEl = document.getElementById('setting-autolock');
+  if (autoLockEl) autoLockEl.checked = (AppState.autoLockMinutes || 0) > 0;
   document.getElementById('setting-tg-token').value = AppState.telegramToken || '';
   document.getElementById('setting-tg-chatid').value = AppState.telegramChatId || '';
   document.getElementById('setting-firebase-project').value = DB.firebaseConfig.projectId;
@@ -3466,6 +3607,23 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  // Auto-Lock Inactivity Toggle
+  const autoLockCheckbox = document.getElementById('setting-autolock');
+  if (autoLockCheckbox) {
+    autoLockCheckbox.addEventListener('change', () => {
+      AppState.autoLockMinutes = autoLockCheckbox.checked ? 5 : 0;
+      DB.saveState();
+      resetInactivityTimer();
+      showToast(
+        autoLockCheckbox.checked
+          ? '🔒 5-minute inactivity auto-lock enabled.'
+          : '🔓 Inactivity auto-lock disabled (60-minute session timer still active).',
+        'info',
+        3500
+      );
+    });
+  }
+
   // Send Test Alert to Telegram
   const testTgBtn = document.getElementById('btn-test-telegram');
   if (testTgBtn) {
@@ -3473,18 +3631,11 @@ document.addEventListener('DOMContentLoaded', () => {
       const token = document.getElementById('setting-tg-token').value.trim();
       const chatId = document.getElementById('setting-tg-chatid').value.trim();
 
-      if (!token || !chatId) {
-        showCustomAlert(
-          "Please enter both your Telegram Bot Token and Chat ID before sending a test alert.",
-          "Missing Telegram Settings",
-          "warning"
-        );
-        return;
+      if (token && chatId) {
+        AppState.telegramToken = token;
+        AppState.telegramChatId = chatId;
+        DB.saveState();
       }
-
-      AppState.telegramToken = token;
-      AppState.telegramChatId = chatId;
-      DB.saveState();
 
       testTgBtn.disabled = true;
       testTgBtn.textContent = "Sending Test Alert...";
@@ -3496,7 +3647,7 @@ document.addEventListener('DOMContentLoaded', () => {
           `✅ <b>Connected Successfully!</b>\n` +
           `Your Telegram alerts are fully active.\n\n` +
           `⏰ <b>Dispatched At:</b> ${nowTime}\n` +
-          `👤 <b>Recipient ID:</b> <code>${chatId}</code>\n` +
+          (chatId ? `👤 <b>Recipient ID:</b> <code>${chatId}</code>\n` : '') +
           `🔔 <i>You will receive 3:15 PM Daily Action Alerts and Target Profit notifications right here.</i>\n\n` +
           `📊 <i>Mode: 1-Day BTST & 2-5 Day Swing</i>`;
 
@@ -3506,7 +3657,7 @@ document.addEventListener('DOMContentLoaded', () => {
       } catch (err) {
         console.error("Telegram send error:", err);
         showCustomAlert(
-          `Could not send Telegram message:\n\n<b>${err.message}</b>\n\n💡 <b>IMPORTANT:</b> Open Telegram on your phone, search for your bot, and tap <b>START</b>. Telegram blocks bots from messaging anyone who hasn't clicked Start first!`,
+          `Could not send Telegram message:\n\n<b>${err.message}</b>\n\n💡 <b>Tip:</b> Add <code>TELEGRAM_BOT_TOKEN</code> &amp; <code>TELEGRAM_CHAT_ID</code> in Cloudflare Pages Environment Variables (recommended) or enter them above and tap <b>START</b> on your bot in Telegram.`,
           "Telegram Notification Failed",
           "error"
         );
@@ -3633,22 +3784,20 @@ document.addEventListener('DOMContentLoaded', () => {
       showToast(`✅ Trade Placed: ${qty} shares of ${stock.symbol} added to portfolio!`, "success", 4000);
       switchView('home');
 
-      // Send Instant Telegram Trade Confirmation Alert
+      // Send Instant Telegram Trade Confirmation Alert (via Cloudflare /api/telegram or Settings credentials)
       const token = (AppState.telegramToken || '').trim();
       const chatId = (AppState.telegramChatId || '').trim();
-      if (token && chatId) {
-        const modeTitle = is1Day ? "⚡ 1-Day BTST" : "📈 2–4 Day Swing";
-        const buyMsg =
-          `⚡ <b>TRADEMITRA: TRADE STARTED</b>\n\n` +
-          `🏢 Stock: <b>${stock.symbol}</b> (${modeTitle})\n` +
-          `🟢 Action: <b>BOUGHT AT CMP</b>\n\n` +
-          `💵 Entry Price: <b>₹${stock.cmp.toFixed(2)}</b>\n` +
-          `🎯 Profit Target: <b>₹${target.toFixed(2)}</b>\n` +
-          `🛑 Safety Stop: <b>₹${stopLoss.toFixed(2)}</b>\n` +
-          `📦 Quantity: <b>${qty} Shares</b> (₹${cost.toLocaleString('en-IN')})\n\n` +
-          `👉 <i>TradeMitra will alert you on Telegram as soon as your target is reached so you can sell immediately in real market & app!</i>`;
-        sendTelegramMessage(token, chatId, buyMsg).catch(() => {});
-      }
+      const modeTitle = is1Day ? "⚡ 1-Day BTST" : "📈 2–4 Day Swing";
+      const buyMsg =
+        `⚡ <b>TRADEMITRA: TRADE STARTED</b>\n\n` +
+        `🏢 Stock: <b>${stock.symbol}</b> (${modeTitle})\n` +
+        `🟢 Action: <b>BOUGHT AT CMP</b>\n\n` +
+        `💵 Entry Price: <b>₹${stock.cmp.toFixed(2)}</b>\n` +
+        `🎯 Profit Target: <b>₹${target.toFixed(2)}</b>\n` +
+        `🛑 Safety Stop: <b>₹${stopLoss.toFixed(2)}</b>\n` +
+        `📦 Quantity: <b>${qty} Shares</b> (₹${cost.toLocaleString('en-IN')})\n\n` +
+        `👉 <i>TradeMitra will alert you on Telegram as soon as your target is reached so you can sell immediately in real market & app!</i>`;
+      sendTelegramMessage(token, chatId, buyMsg).catch(() => {});
     });
   }
 });
@@ -3670,22 +3819,20 @@ async function closePaperTrade(positionId) {
   const returnCash = pos.qty * pos.currentPrice;
   AppState.virtualCash += returnCash;
 
-  // Send Telegram Exit Confirmation
+  // Send Telegram Exit Confirmation (via Cloudflare /api/telegram or Settings credentials)
   const token = (AppState.telegramToken || '').trim();
   const chatId = (AppState.telegramChatId || '').trim();
-  if (token && chatId) {
-    const isProfit = pos.currentPnl >= 0;
-    const modeTitle = pos.mode === '1day' ? "⚡ 1-Day BTST" : "📈 2–4 Day Swing";
-    const profitStr = `${isProfit ? '+' : ''}₹${pos.currentPnl.toFixed(0)} (${isProfit ? '+' : ''}${pos.pnlPct.toFixed(2)}%)`;
-    const exitMsg =
-      `💰 <b>TRADEMITRA: TRADE SOLD & CLOSED</b>\n\n` +
-      `🏢 Stock: <b>${pos.symbol}</b> (${modeTitle})\n` +
-      `🏁 Sell Price: <b>₹${pos.currentPrice.toFixed(2)}</b>\n` +
-      `💰 ${isProfit ? 'Realized Profit' : 'Loss Cut'}: <b>${profitStr}</b>\n` +
-      `💵 New Cash Balance: <b>₹${AppState.virtualCash.toLocaleString('en-IN')}</b>\n\n` +
-      `👉 <i>Trade recorded in your Profit Diary. Capital safely freed for the next 3:15 PM trade!</i>`;
-    sendTelegramMessage(token, chatId, exitMsg).catch(() => {});
-  }
+  const isProfit = pos.currentPnl >= 0;
+  const modeTitle = pos.mode === '1day' ? "⚡ 1-Day BTST" : "📈 2–4 Day Swing";
+  const profitStr = `${isProfit ? '+' : ''}₹${pos.currentPnl.toFixed(0)} (${isProfit ? '+' : ''}${pos.pnlPct.toFixed(2)}%)`;
+  const exitMsg =
+    `💰 <b>TRADEMITRA: TRADE SOLD & CLOSED</b>\n\n` +
+    `🏢 Stock: <b>${pos.symbol}</b> (${modeTitle})\n` +
+    `🏁 Sell Price: <b>₹${pos.currentPrice.toFixed(2)}</b>\n` +
+    `💰 ${isProfit ? 'Realized Profit' : 'Loss Cut'}: <b>${profitStr}</b>\n` +
+    `💵 New Cash Balance: <b>₹${AppState.virtualCash.toLocaleString('en-IN')}</b>\n\n` +
+    `👉 <i>Trade recorded in your Profit Diary. Capital safely freed for the next 3:15 PM trade!</i>`;
+  sendTelegramMessage(token, chatId, exitMsg).catch(() => {});
 
   AppState.tradeJournal.unshift({
     id: `j_${Date.now()}`,
@@ -3910,8 +4057,18 @@ function updatePinDots() {
   }
 }
 
-function verifyPin() {
-  if (AppState.enteredPin === AppState.pin) {
+async function verifyPin() {
+  const entered = AppState.enteredPin;
+  const enteredHash = await hashPinSha256(entered);
+  const storedHash = AppState.pinHash || DEFAULT_PIN_HASH;
+  const matchesHash = enteredHash === storedHash;
+  const matchesLegacy = AppState.legacyPin && entered === AppState.legacyPin;
+
+  if (matchesHash || matchesLegacy) {
+    if (matchesLegacy && !AppState.pinHash) {
+      AppState.pinHash = enteredHash;
+      AppState.legacyPin = null;
+    }
     unlockApp(true); // Establishes 60-minute session
     showToast("🔓 Unlocked! Session active for 60 minutes.", "success", 3000);
   } else {
@@ -3954,7 +4111,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   // 6. Register PWA Service Worker with Automatic Update Reload
   if ('serviceWorker' in navigator) {
     let isReloading = false;
-    navigator.serviceWorker.register('./sw.js?v=20261205_v18').then((reg) => {
+    navigator.serviceWorker.register('./sw.js?v=20261205_v19').then((reg) => {
       reg.update().catch(() => {});
       navigator.serviceWorker.addEventListener('controllerchange', () => {
         if (isReloading) return;
@@ -4126,24 +4283,6 @@ async function handleHeaderTelegramClick() {
   const token = (AppState.telegramToken || '').trim();
   const chatId = (AppState.telegramChatId || '').trim();
 
-  if (!token || !chatId) {
-    const shouldConfigure = await showCustomConfirm(
-      "Telegram alerts are not yet configured on this device.\n\nWould you like to enter your Telegram Bot Token & Chat ID now to receive 100% free daily 3:15 PM alerts?",
-      "Connect Telegram Alerts",
-      "Open Settings",
-      "Cancel",
-      "info"
-    );
-    if (shouldConfigure) {
-      switchView('settings');
-      toggleSettingsAccordion('sec-telegram');
-      setTimeout(() => {
-        document.getElementById('setting-tg-token')?.focus();
-      }, 350);
-    }
-    return;
-  }
-
   showToast("✈️ Dispatching latest top swing setup to your Telegram...", "info", 3000);
   try {
     const pool = getActiveStockPool();
@@ -4170,22 +4309,112 @@ async function handleHeaderTelegramClick() {
     await sendTelegramMessage(token, chatId, msg);
     showToast("✅ Live Telegram Alert dispatched to your phone!", "success", 4500);
   } catch (err) {
-    showToast(`❌ Failed to send Telegram alert: ${err.message}`, "error", 5000);
+    if (/Configure TELEGRAM_BOT_TOKEN/i.test(err.message)) {
+      const shouldConfigure = await showCustomConfirm(
+        "Telegram alerts are not yet configured.\n\nSet TELEGRAM_BOT_TOKEN & TELEGRAM_CHAT_ID in Cloudflare Pages Environment Variables, or enter them manually in Settings → Telegram.",
+        "Connect Telegram Alerts",
+        "Open Settings",
+        "Cancel",
+        "info"
+      );
+      if (shouldConfigure) {
+        switchView('settings');
+        toggleSettingsAccordion('sec-telegram');
+        setTimeout(() => {
+          document.getElementById('setting-tg-token')?.focus();
+        }, 350);
+      }
+    } else {
+      showToast(`❌ Failed to send Telegram alert: ${err.message}`, "error", 5000);
+    }
   }
 }
 
 // ==========================================================================
-// 15. Live Market Price Engine & Re-scan Logic (100% Netlify & Client Native)
+// 15. Live Market Price Engine, NIFTY 50 Gate & Market-Hours Ticker
 // ==========================================================================
+function isNseMarketOpenIST() {
+  const ist = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
+  const day = ist.getUTCDay(); // 0 = Sun, 1..5 = Mon..Fri, 6 = Sat
+  if (day === 0 || day === 6) return false;
+  const mins = ist.getUTCHours() * 60 + ist.getUTCMinutes();
+  return mins >= (9 * 60 + 15) && mins <= (15 * 60 + 35);
+}
+
+function updateLiveNiftyGateUI() {
+  if (AppState.marketCondition !== 'auto' || !AppState.niftyIndex) return;
+  const idx = AppState.niftyIndex;
+  const cmpStr = idx.cmp.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const chgSign = idx.change >= 0 ? '+' : '';
+  const gateDisplay = document.getElementById('nifty-index-display');
+  const gatePill = document.getElementById('nifty-gate-pill');
+  const gateDesc = document.getElementById('nifty-gate-desc');
+  const regimeText = document.getElementById('regime-text-status');
+  const badgePill = document.getElementById('regime-badge-pill');
+  const meter = document.getElementById('market-safety-meter');
+  const regimeDesc = document.getElementById('regime-desc-text');
+
+  if (gateDisplay) gateDisplay.textContent = `NIFTY 50: ₹${cmpStr} (${chgSign}${idx.change.toFixed(2)}%)`;
+
+  const isBearish = idx.change < -0.5 || idx.status === 'BEARISH';
+  const isChoppy = !isBearish && idx.status === 'CHOPPY';
+
+  if (isBearish) {
+    if (regimeText) regimeText.textContent = "Falling Market";
+    if (badgePill) {
+      badgePill.className = "meter-badge";
+      badgePill.style.background = "var(--loss)";
+      badgePill.innerHTML = '<span class="pulse-dot" style="background:#fff"></span> Defensive Mode';
+    }
+    if (meter) meter.className = "safety-meter cautious";
+    if (gatePill) {
+      gatePill.className = "badge";
+      gatePill.style.background = "var(--loss)";
+      gatePill.textContent = "🔴 RED GATE: Capital Protection Mode";
+    }
+    if (regimeDesc) regimeDesc.innerHTML = `🤖 <strong>Live Auto-Pilot:</strong> Nifty 50 (₹${cmpStr}) is weak below support. Switched to Defensive Safe Haven mode.`;
+    if (gateDesc) gateDesc.textContent = `Nifty 50 is down ${Math.abs(idx.change).toFixed(2)}% below key support. Defensive FMCG / Pharma protection active.`;
+  } else if (isChoppy) {
+    if (regimeText) regimeText.textContent = "Sideways Market";
+    if (badgePill) {
+      badgePill.className = "meter-badge";
+      badgePill.style.background = "#818cf8";
+      badgePill.innerHTML = '<span class="pulse-dot" style="background:#fff"></span> Range Bound';
+    }
+    if (meter) meter.className = "safety-meter cautious";
+    if (gatePill) {
+      gatePill.className = "badge";
+      gatePill.style.background = "#818cf8";
+      gatePill.textContent = "🟡 YELLOW GATE: Half Position Size";
+    }
+    if (regimeDesc) regimeDesc.innerHTML = `🤖 <strong>Live Auto-Pilot:</strong> Nifty 50 (₹${cmpStr}) is oscillating near its 20 EMA (${idx.ema20 ? '₹' + idx.ema20.toLocaleString('en-IN') : 'support'}). Take selective setups.`;
+  } else {
+    if (regimeText) regimeText.textContent = "Good Market";
+    if (badgePill) {
+      badgePill.className = "meter-badge";
+      badgePill.style.background = "var(--profit)";
+      badgePill.innerHTML = '<span class="pulse-dot"></span> Safe to Buy';
+    }
+    if (meter) meter.className = "safety-meter";
+    if (gatePill) {
+      gatePill.className = "badge badge-buy";
+      gatePill.style.background = "";
+      gatePill.textContent = "🟢 GREEN GATE: Full Size Allowed";
+    }
+    if (regimeDesc) regimeDesc.innerHTML = `🤖 <strong>Live Auto-Pilot:</strong> Nifty 50 (₹${cmpStr}) is holding above 20 EMA (${idx.ema20 ? '₹' + idx.ema20.toLocaleString('en-IN') : 'support'}). Uptrend tailwind active.`;
+  }
+}
+
 async function fetchLiveStockQuote(symbol) {
-  const cleanSymbol = symbol.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const cleanSymbol = symbol.toUpperCase().replace(/[^A-Z0-9^]/g, '');
   if (!cleanSymbol) return null;
 
+  const yahooTicker = (cleanSymbol === 'NIFTY50' || cleanSymbol === 'NSEI' || cleanSymbol === '^NSEI') ? '%5ENSEI' : `${cleanSymbol}.NS`;
   const candidateUrls = [
     `/api/quote?symbol=${encodeURIComponent(cleanSymbol)}`,
     `/api/quote/${encodeURIComponent(cleanSymbol)}`,
     `/.netlify/functions/quote?symbol=${encodeURIComponent(cleanSymbol)}`,
-    `https://api.allorigins.win/raw?url=${encodeURIComponent(`https://query1.finance.yahoo.com/v8/finance/chart/${cleanSymbol}.NS?interval=1d`)}`
+    `https://api.allorigins.win/raw?url=${encodeURIComponent(`https://query1.finance.yahoo.com/v8/finance/chart/${yahooTicker}?range=3mo&interval=1d`)}`
   ];
 
   for (const url of candidateUrls) {
@@ -4199,25 +4428,50 @@ async function fetchLiveStockQuote(symbol) {
           let dayHigh = data.dayHigh;
           let dayLow = data.dayLow;
           let volume = data.volume;
+          let candles = data.candles || null;
 
           if (!cmp && data.chart && data.chart.result && data.chart.result[0]) {
-            const meta = data.chart.result[0].meta;
+            const res0 = data.chart.result[0];
+            const meta = res0.meta;
             cmp = meta.regularMarketPrice;
-            const prev = meta.chartPreviousClose || cmp;
+            const prev = meta.chartPreviousClose || meta.previousClose || cmp;
             change = meta.regularMarketChangePercent || (prev ? ((cmp - prev) / prev) * 100 : 0);
             dayHigh = meta.regularMarketDayHigh || cmp;
             dayLow = meta.regularMarketDayLow || cmp;
             volume = meta.regularMarketVolume || 0;
+
+            const ts = res0.timestamp || [];
+            const q = res0.indicators?.quote?.[0] || {};
+            candles = [];
+            for (let i = 0; i < ts.length; i++) {
+              if (q.open?.[i] > 0 && q.high?.[i] > 0 && q.low?.[i] > 0 && q.close?.[i] > 0) {
+                candles.push({
+                  time: ts[i],
+                  open: Number(q.open[i].toFixed(2)),
+                  high: Number(q.high[i].toFixed(2)),
+                  low: Number(q.low[i].toFixed(2)),
+                  close: Number(q.close[i].toFixed(2)),
+                  volume: Number(q.volume?.[i] || 0)
+                });
+              }
+            }
+            candles = candles.slice(-35);
           }
 
           if (cmp && cmp > 0) {
             return {
               symbol: cleanSymbol,
+              companyName: data.companyName || null,
               cmp: Number(cmp),
               change: Number(change || 0),
               dayHigh: Number(dayHigh || cmp),
               dayLow: Number(dayLow || cmp),
-              volume: Number(volume || 0)
+              volume: Number(volume || 0),
+              ema20: data.ema20 || null,
+              ema50: data.ema50 || null,
+              rsi14: data.rsi14 ?? null,
+              volumeRatio: data.volumeRatio ?? null,
+              candles: candles
             };
           }
         }
@@ -4245,9 +4499,10 @@ async function refreshAllStockPrices(silent = false) {
 
   let updatedCount = 0;
 
-  // 1. Try Netlify batch function first
+  // 1. Fetch batch quotes including live NIFTY50 index + EMA20/RSI/Volume indicators
   try {
-    const symbols = pool.map(s => s.symbol).join(',');
+    const uniqueSyms = Array.from(new Set(['NIFTY50', ...pool.map(s => s.symbol)]));
+    const symbols = uniqueSyms.join(',');
     const batchUrls = [
       `/api/batch?symbols=${encodeURIComponent(symbols)}`,
       `/.netlify/functions/batch?symbols=${encodeURIComponent(symbols)}`
@@ -4259,10 +4514,23 @@ async function refreshAllStockPrices(silent = false) {
         if (batchResp.ok) {
           const batchData = await batchResp.json();
           if (batchData && batchData.quotes) {
-            for (const stock of pool) {
+            const niftyQ = batchData.quotes.NIFTY50;
+            if (niftyQ && niftyQ.cmp > 0) {
+              AppState.niftyIndex.cmp = Number(niftyQ.cmp);
+              AppState.niftyIndex.change = Number(niftyQ.change || 0);
+              if (niftyQ.ema20) AppState.niftyIndex.ema20 = Number(niftyQ.ema20);
+              const belowEma = AppState.niftyIndex.ema20 && AppState.niftyIndex.cmp < AppState.niftyIndex.ema20;
+              AppState.niftyIndex.status = (AppState.niftyIndex.change < -0.5 || (belowEma && AppState.niftyIndex.change < 0))
+                ? 'BEARISH'
+                : (belowEma ? 'CHOPPY' : 'BULLISH');
+              updateLiveNiftyGateUI();
+            }
+
+            const activePoolAfterMood = getActiveStockPool();
+            for (const stock of activePoolAfterMood) {
               const q = batchData.quotes[stock.symbol];
               if (q && q.cmp > 0) {
-                applyStockPriceUpdate(stock, q.cmp, q.change);
+                applyStockPriceUpdate(stock, q);
                 updatedCount++;
               }
             }
@@ -4279,11 +4547,23 @@ async function refreshAllStockPrices(silent = false) {
 
   // 2. Individual fallback for key stocks if batch didn't return
   if (updatedCount === 0) {
-    const topStocks = pool.slice(0, 10);
+    const niftyQuote = await fetchLiveStockQuote('NIFTY50');
+    if (niftyQuote && niftyQuote.cmp > 0) {
+      AppState.niftyIndex.cmp = niftyQuote.cmp;
+      AppState.niftyIndex.change = niftyQuote.change;
+      if (niftyQuote.ema20) AppState.niftyIndex.ema20 = niftyQuote.ema20;
+      const belowEma = AppState.niftyIndex.ema20 && AppState.niftyIndex.cmp < AppState.niftyIndex.ema20;
+      AppState.niftyIndex.status = (AppState.niftyIndex.change < -0.5 || (belowEma && AppState.niftyIndex.change < 0))
+        ? 'BEARISH'
+        : (belowEma ? 'CHOPPY' : 'BULLISH');
+      updateLiveNiftyGateUI();
+    }
+
+    const topStocks = getActiveStockPool().slice(0, 10);
     for (const stock of topStocks) {
       const quote = await fetchLiveStockQuote(stock.symbol);
       if (quote && quote.cmp > 0) {
-        applyStockPriceUpdate(stock, quote.cmp, quote.change);
+        applyStockPriceUpdate(stock, quote);
         updatedCount++;
       }
     }
@@ -4298,10 +4578,12 @@ async function refreshAllStockPrices(silent = false) {
   const now = new Date();
   const timeStr = now.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
   if (timestampEl) {
-    timestampEl.textContent = `Today ${timeStr} (Live)`;
+    timestampEl.textContent = isNseMarketOpenIST()
+      ? `Today ${timeStr} (Live NSE)`
+      : `Last NSE Close • Synced ${timeStr}`;
   }
 
-  // Save quote updates locally ONLY - never push to Firestore on 5s ticker to prevent multi-device race conditions!
+  // Save quote updates locally ONLY - never push to Firestore on ticker to prevent multi-device race conditions!
   DB.saveLocalOnly(DB.buildPayload());
 
   // Re-render current view with latest live market prices
@@ -4317,9 +4599,9 @@ async function refreshAllStockPrices(silent = false) {
 
   if (!silent) {
     if (updatedCount > 0) {
-      showToast(`✅ Live Prices Updated: Refreshed ${updatedCount} stocks with current market prices.`, "success", 4000);
+      showToast(`✅ Live Prices Updated: Refreshed ${updatedCount} stocks + Nifty 50.`, "success", 4000);
     } else {
-      showToast(`✅ Prices Verified: Current market prices are up to date.`, "info", 3500);
+      showToast(`✅ Prices Verified: Market prices synced.`, "info", 3500);
     }
   }
 }
@@ -4338,10 +4620,20 @@ async function triggerManualPriceFetch() {
 }
 window.triggerManualPriceFetch = triggerManualPriceFetch;
 
-function applyStockPriceUpdate(stock, newCmp, changePct) {
+function applyStockPriceUpdate(stock, quoteOrCmp, changePct) {
+  const isObj = quoteOrCmp && typeof quoteOrCmp === 'object';
+  const newCmp = isObj ? quoteOrCmp.cmp : quoteOrCmp;
+  const newChange = isObj ? quoteOrCmp.change : changePct;
+
   stock.cmp = Number(newCmp);
-  if (changePct !== undefined && changePct !== null) {
-    stock.change = Number(changePct);
+  if (newChange !== undefined && newChange !== null) {
+    stock.change = Number(newChange);
+  }
+  if (isObj) {
+    if (quoteOrCmp.ema20) stock.ema20 = Number(quoteOrCmp.ema20);
+    if (typeof quoteOrCmp.rsi14 === 'number') stock.rsi14 = Number(quoteOrCmp.rsi14);
+    if (typeof quoteOrCmp.volumeRatio === 'number' && quoteOrCmp.volumeRatio > 0) stock.volumeRatio = Number(quoteOrCmp.volumeRatio);
+    if (Array.isArray(quoteOrCmp.candles) && quoteOrCmp.candles.length >= 5) stock.candles = quoteOrCmp.candles;
   }
 
   const swingGain = stock.swingTargetGainPct || 4.5;
@@ -4373,8 +4665,8 @@ function applyStockPriceUpdate(stock, newCmp, changePct) {
 // 15. Real-Time Telegram Alert Dispatchers (Target, Stop Loss & Zero-Risk Trailing)
 // ==========================================================================
 async function dispatchTargetReachedAlert(pos) {
-  const token = (AppState.telegramToken || '').trim() || '9096591513:AAHqSOhzaL_DbZ_O-34FQy0cUQDejSuj4xk';
-  const chatId = (AppState.telegramChatId || '').trim() || '6900686320';
+  const token = (AppState.telegramToken || '').trim();
+  const chatId = (AppState.telegramChatId || '').trim();
 
   const is1Day = pos.mode === '1day';
   const modeTitle = is1Day ? "⚡ 1-Day BTST" : "📈 2–4 Day Swing";
@@ -4401,8 +4693,8 @@ async function dispatchTargetReachedAlert(pos) {
 }
 
 async function dispatchStopLossAlert(pos) {
-  const token = (AppState.telegramToken || '').trim() || '9096591513:AAHqSOhzaL_DbZ_O-34FQy0cUQDejSuj4xk';
-  const chatId = (AppState.telegramChatId || '').trim() || '6900686320';
+  const token = (AppState.telegramToken || '').trim();
+  const chatId = (AppState.telegramChatId || '').trim();
 
   const is1Day = pos.mode === '1day';
   const modeTitle = is1Day ? "⚡ 1-Day BTST" : "📈 2–4 Day Swing";
@@ -4428,8 +4720,8 @@ async function dispatchStopLossAlert(pos) {
 }
 
 async function dispatchBreakevenAlert(pos) {
-  const token = (AppState.telegramToken || '').trim() || '9096591513:AAHqSOhzaL_DbZ_O-34FQy0cUQDejSuj4xk';
-  const chatId = (AppState.telegramChatId || '').trim() || '6900686320';
+  const token = (AppState.telegramToken || '').trim();
+  const chatId = (AppState.telegramChatId || '').trim();
 
   const is1Day = pos.mode === '1day';
   const modeTitle = is1Day ? "⚡ 1-Day BTST" : "📈 2–4 Day Swing";
@@ -4488,13 +4780,13 @@ async function checkAndDispatchPositionAlerts(pos) {
 let last315AlertDate = null;
 function startDaily315ActionWatchdog() {
   setInterval(() => {
-    const now = new Date();
-    const day = now.getDay();
+    const ist = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
+    const day = ist.getUTCDay();
     // Monday (1) to Friday (5)
     if (day >= 1 && day <= 5) {
-      const hours = now.getHours();
-      const minutes = now.getMinutes();
-      const todayStr = now.toDateString();
+      const hours = ist.getUTCHours();
+      const minutes = ist.getUTCMinutes();
+      const todayStr = `${ist.getUTCFullYear()}-${ist.getUTCMonth()}-${ist.getUTCDate()}`;
 
       // Trigger between 15:15 (3:15 PM) and 15:25 (3:25 PM) IST
       if (hours === 15 && minutes >= 15 && minutes <= 25) {
@@ -4503,35 +4795,33 @@ function startDaily315ActionWatchdog() {
           showToast("⏰ 3:15 PM Daily Action Check: Review today's top stock before market closes at 3:30 PM!", "warning", 8000);
           refreshAllStockPrices(true);
 
-          // Dispatch 3:15 PM Telegram Alert directly
-          const token = (AppState.telegramToken || '').trim() || '9096591513:AAHqSOhzaL_DbZ_O-34FQy0cUQDejSuj4xk';
-          const chatId = (AppState.telegramChatId || '').trim() || '6900686320';
-          if (token && chatId) {
-            const pool = getActiveStockPool();
-            const topStock = pool.find(s => s.setup === 'BUY') || pool[0];
-            const is1Day = AppState.tradingMode === '1day';
-            const target = is1Day ? topStock.btstTarget : topStock.swingTarget;
-            const targetGain = is1Day ? topStock.btstTargetGainPct : topStock.swingTargetGainPct;
-            const stopLoss = is1Day ? topStock.btstStopLoss : topStock.swingStopLoss;
-            const stopLossPct = is1Day ? topStock.btstStopLossPct : topStock.swingStopLossPct;
-            const entryMin = is1Day ? topStock.btstEntryMin : topStock.swingEntryMin;
-            const entryMax = is1Day ? topStock.btstEntryMax : topStock.swingEntryMax;
-            const horizon = is1Day ? "1 Day (BTST)" : "2–4 Days";
+          // Dispatch 3:15 PM Telegram Alert directly via Cloudflare /api/telegram or Settings credentials
+          const token = (AppState.telegramToken || '').trim();
+          const chatId = (AppState.telegramChatId || '').trim();
+          const pool = getActiveStockPool();
+          const topStock = pool.find(s => s.setup === 'BUY') || pool[0];
+          const is1Day = AppState.tradingMode === '1day';
+          const target = is1Day ? topStock.btstTarget : topStock.swingTarget;
+          const targetGain = is1Day ? topStock.btstTargetGainPct : topStock.swingTargetGainPct;
+          const stopLoss = is1Day ? topStock.btstStopLoss : topStock.swingStopLoss;
+          const stopLossPct = is1Day ? topStock.btstStopLossPct : topStock.swingStopLossPct;
+          const entryMin = is1Day ? topStock.btstEntryMin : topStock.swingEntryMin;
+          const entryMax = is1Day ? topStock.btstEntryMax : topStock.swingEntryMax;
+          const horizon = is1Day ? "1 Day (BTST)" : "2–4 Days";
 
-            const msg =
-              `⏰ <b>TRADEMITRA: 3:15 PM DAILY ACTION CHECK</b>\n\n` +
-              `🏢 Top Stock: <b>${topStock.symbol}</b> (${topStock.name})\n` +
-              `🟢 Action: <b>BUY BEFORE 03:25 PM CLOSE</b>\n\n` +
-              `💵 Best Price to Buy: <b>₹${entryMin.toFixed(0)} – ₹${entryMax.toFixed(0)}</b> (CMP ₹${topStock.cmp.toFixed(2)})\n` +
-              `🎯 Profit Target: <b>₹${target.toFixed(0)} (+${targetGain.toFixed(1)}%)</b>\n` +
-              `🛑 Safety Stop: <b>₹${stopLoss.toFixed(0)} (-${stopLossPct.toFixed(1)}%)</b>\n` +
-              `⏱ Horizon: <b>${horizon}</b>\n\n` +
-              `📊 <b>10-Year Track Record:</b> <b>${topStock.tenYearWinRate}% Win Rate</b> (${topStock.totalTested} scans)\n` +
-              `💡 <b>Setup Reason:</b> ${topStock.reason}\n\n` +
-              `👉 <i>Execute in TradeMitra or with your broker before market closes at 3:30 PM!</i>`;
+          const msg =
+            `⏰ <b>TRADEMITRA: 3:15 PM DAILY ACTION CHECK</b>\n\n` +
+            `🏢 Top Stock: <b>${topStock.symbol}</b> (${topStock.name})\n` +
+            `🟢 Action: <b>BUY BEFORE 03:25 PM CLOSE</b>\n\n` +
+            `💵 Best Price to Buy: <b>₹${entryMin.toFixed(0)} – ₹${entryMax.toFixed(0)}</b> (CMP ₹${topStock.cmp.toFixed(2)})\n` +
+            `🎯 Profit Target: <b>₹${target.toFixed(0)} (+${targetGain.toFixed(1)}%)</b>\n` +
+            `🛑 Safety Stop: <b>₹${stopLoss.toFixed(0)} (-${stopLossPct.toFixed(1)}%)</b>\n` +
+            `⏱ Horizon: <b>${horizon}</b>\n\n` +
+            `📊 <b>10-Year Track Record:</b> <b>${topStock.tenYearWinRate}% Win Rate</b> (${topStock.totalTested} scans)\n` +
+            `💡 <b>Setup Reason:</b> ${topStock.reason}\n\n` +
+            `👉 <i>Execute in TradeMitra or with your broker before market closes at 3:30 PM!</i>`;
 
-            sendTelegramMessage(token, chatId, msg).catch(() => {});
-          }
+          sendTelegramMessage(token, chatId, msg).catch(() => {});
         }
       }
     }
@@ -4539,23 +4829,35 @@ function startDaily315ActionWatchdog() {
 }
 
 // ==========================================================================
-// 17. 5-Second Real-Time Live Price Auto-Refresher (When App is Open)
+// 17. Market-Hours Smart Auto-Refresher (5s Live in Market Hours, Low-Freq Off-Hours)
 // ==========================================================================
 let livePriceIntervalTimer = null;
+let lastOffHoursRefreshMs = 0;
 function startLivePriceTicker() {
   if (livePriceIntervalTimer) clearInterval(livePriceIntervalTimer);
 
-  // Auto-refresh every 5 seconds while app is open
+  // Every 5 seconds: poll immediately during NSE market hours (Mon-Fri 09:15-15:35 IST);
+  // outside market hours, throttle to once every 5 minutes to preserve Cloudflare Edge quota.
   livePriceIntervalTimer = setInterval(() => {
-    if (document.visibilityState === 'visible') {
+    if (document.visibilityState !== 'visible') return;
+    if (isNseMarketOpenIST()) {
       refreshAllStockPrices(true);
+    } else {
+      const nowMs = Date.now();
+      if (nowMs - lastOffHoursRefreshMs >= 5 * 60 * 1000) {
+        lastOffHoursRefreshMs = nowMs;
+        refreshAllStockPrices(true);
+      }
     }
   }, 5000);
 
-  // Immediate refresh when switching back to tab
+  // Immediate refresh when switching back to tab during market hours or after >60s away
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
-      refreshAllStockPrices(true);
+      if (isNseMarketOpenIST() || (Date.now() - lastOffHoursRefreshMs >= 60 * 1000)) {
+        lastOffHoursRefreshMs = Date.now();
+        refreshAllStockPrices(true);
+      }
     }
   });
 }

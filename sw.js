@@ -2,14 +2,14 @@
  * TradeMitra Service Worker — Modern Network-First PWA Engine
  * Auto-activates updates so phone PWA always runs latest code without reinstalling
  */
-const CACHE_NAME = 'trademitra-app-v18';
+const CACHE_NAME = 'trademitra-app-v19';
 
 // Core shell assets to pre-cache on install for offline functionality
 const PRECACHE_ASSETS = [
   './',
   './index.html',
-  './app.css?v=20261205_v18',
-  './app.js?v=20261205_v18',
+  './app.css?v=20261205_v19',
+  './app.js?v=20261205_v19',
   './manifest.json'
 ];
 
@@ -66,6 +66,7 @@ self.addEventListener('fetch', (event) => {
     url.includes('/api/quote') ||
     url.includes('/api/batch') ||
     url.includes('/api/ipo') ||
+    url.includes('/api/telegram') ||
     url.includes('ipos.markets') ||
     url.includes('query1.finance.yahoo.com') ||
     url.includes('yahoo.com')

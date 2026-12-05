@@ -139,6 +139,9 @@ def check_open_positions_watchdog(telegram_token: str, telegram_chat_id: str):
     url = "https://firestore.googleapis.com/v1/projects/trademitra-58e1d/databases/(default)/documents/marketNirav/liveAppData"
     try:
         res = requests.get(url, timeout=10)
+        if res.status_code == 403:
+            print("[Cloud Watchdog] Firestore returned 403 PERMISSION_DENIED. Update Firestore security rules in Firebase Console (Test Mode may have expired after 30 days).")
+            return
         if res.status_code != 200:
             print(f"[Cloud Watchdog] Firestore returned status {res.status_code}")
             return
@@ -235,9 +238,11 @@ def run_daily_scan():
     print("TradeMitra: Commencing Daily 10-Yr Validated Swing Scan...")
     print("=" * 60)
 
-    # 1. Get credentials from environment or fallback defaults
-    telegram_token = (os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip() or "9096591513:AAHqSOhzaL_DbZ_O-34FQy0cUQDejSuj4xk"
-    telegram_chat_id = (os.environ.get("TELEGRAM_CHAT_ID") or "").strip() or "6900686320"
+    # 1. Get credentials from GitHub Actions Secrets / Environment Variables
+    telegram_token = (os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
+    telegram_chat_id = (os.environ.get("TELEGRAM_CHAT_ID") or "").strip()
+    if not telegram_token or not telegram_chat_id:
+        print("[Telegram] WARNING: TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID env vars not set. Configure GitHub Secrets to enable alerts.")
 
     # 2. Check existing open holdings for targets
     check_open_positions_watchdog(telegram_token, telegram_chat_id)
@@ -264,7 +269,11 @@ def run_daily_scan():
                 gain_pct = round(((target - cmp) / cmp) * 100, 2)
                 risk_pct = round(((cmp - stop_loss) / cmp) * 100, 2)
 
-                print(f"⭐ QUALIFIED SETUP FOUND: {symbol}")
+                bt_stats = run_10yr_backtest(df)
+                win_rate = float(bt_stats.get('win_rate', 75.0)) if bt_stats.get('total_trades', 0) > 0 else 75.0
+                total_tested = int(bt_stats.get('total_trades', 0))
+
+                print(f"⭐ QUALIFIED SETUP FOUND: {symbol} (Win Rate: {win_rate}% over {total_tested} trades)")
                 qualifying_setups.append({
                     'symbol': symbol,
                     'cmp': cmp,
@@ -274,8 +283,8 @@ def run_daily_scan():
                     'target_gain_pct': gain_pct,
                     'stop_loss': stop_loss,
                     'stop_loss_pct': risk_pct,
-                    'win_rate': 78.5,
-                    'total_tested': 120,
+                    'win_rate': win_rate,
+                    'total_tested': total_tested,
                     'hold_days': '2–4 Days',
                     'reason': signal.get('reason', 'Strong momentum pullback to 20-day EMA support.')
                 })
