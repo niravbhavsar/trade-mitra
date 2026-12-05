@@ -31,7 +31,7 @@
   <title>TradeMitra — Simple Indian Stock Research & Daily Gain</title>
 
   <link rel="manifest" href="manifest.json">
-  <link rel="stylesheet" href="app.css?v=20261205_v19">
+  <link rel="stylesheet" href="app.css?v=20261205_v20">
   <!-- TradingView Lightweight Charts Standalone CDN -->
   <script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
 </head>
@@ -154,6 +154,7 @@
         <div style="display: flex; gap: 6px; flex-wrap: wrap;">
           <button class="btn btn-outline" style="width:auto; padding: 4px 10px; font-size: 0.72rem;" onclick="setMarketCondition('good')">Simulate Good Market</button>
           <button class="btn btn-outline" style="width:auto; padding: 4px 10px; font-size: 0.72rem;" onclick="setMarketCondition('bad')">Simulate Falling Market</button>
+          <button class="btn btn-outline" style="width:auto; padding: 4px 10px; font-size: 0.72rem; border-color: rgba(239, 68, 68, 0.55); color: #f87171;" onclick="setMarketCondition('crash')">🛑 Simulate Market Crash (No Invest)</button>
           <button class="btn btn-outline" style="width:auto; padding: 4px 10px; font-size: 0.72rem;" onclick="setMarketCondition('auto')">Auto-Pilot (Default)</button>
         </div>
       </div>
@@ -262,6 +263,14 @@
         <p style="font-size: 0.8rem; color: var(--text-muted); margin: 0; line-height: 1.45;" id="nifty-gate-desc">
           Nifty 50 is trading in a healthy uptrend. Broad market conditions are positive. All approved stocks have a verified 10-year track record.
         </p>
+      </div>
+
+      <!-- Market Crash / Do Not Invest Warning Banner (shown automatically during unsafe markets) -->
+      <div id="scanner-crash-banner" class="scanner-crash-banner" style="display: none;">
+        <div>
+          <strong>🛑 CASH SHIELD ACTIVE — DO NOT INVEST FOR NOW:</strong>
+          <span>Market breadth &amp; Nifty trend are weak right now. Avoid fresh swing buys until Nifty stabilizes above its 20 EMA.</span>
+        </div>
       </div>
 
       <!-- Search Any Stock Input Box -->
@@ -952,6 +961,6 @@
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 
   <!-- Application Logic -->
-  <script src="app.js?v=20261205_v19"></script>
+  <script src="app.js?v=20261205_v20"></script>
 </body>
 </html>

@@ -233,6 +233,51 @@ def check_open_positions_watchdog(telegram_token: str, telegram_chat_id: str):
     except Exception as e:
         print(f"[Cloud Watchdog] Watchdog error: {e}")
 
+def check_nifty_cash_shield():
+    """
+    Evaluates broad market health (^NSEI Nifty 50) using institutional thresholds.
+    Returns (is_no_invest: bool, summary: dict, reasons: list[str]).
+    """
+    reasons = []
+    summary = {"cmp": 0.0, "daily_chg": 0.0, "ema20": 0.0, "ema200": 0.0, "rsi14": 50.0}
+    try:
+        df = yf.download("^NSEI", period="1y", interval="1d", progress=False)
+        if df.empty or len(df) < 30:
+            return False, summary, reasons
+        df = clean_df(df)
+        ind = calculate_technical_indicators(df)
+        last = ind.iloc[-1]
+        prev = ind.iloc[-2]
+        cmp_val = float(last["Close"])
+        prev_close = float(prev["Close"])
+        daily_chg = ((cmp_val - prev_close) / prev_close) * 100.0 if prev_close > 0 else 0.0
+        ema20 = float(last["EMA20"])
+        ema200 = float(last["EMA200"])
+        rsi14 = float(last["RSI14"])
+        below_ema20_pct = ((ema20 - cmp_val) / ema20) * 100.0 if ema20 > 0 else 0.0
+
+        summary = {
+            "cmp": round(cmp_val, 2),
+            "daily_chg": round(daily_chg, 2),
+            "ema20": round(ema20, 2),
+            "ema200": round(ema200, 2),
+            "rsi14": round(rsi14, 1),
+        }
+
+        if daily_chg <= -1.25:
+            reasons.append(f"Nifty 50 dropped {daily_chg:.2f}% today (panic threshold <= -1.25%).")
+        if below_ema20_pct >= 1.2 and rsi14 < 40.0:
+            reasons.append(f"Nifty 50 is {below_ema20_pct:.1f}% below 20 EMA with weak RSI ({rsi14:.1f} < 40).")
+        elif rsi14 < 35.0:
+            reasons.append(f"Nifty 50 RSI fell into high-risk weak zone ({rsi14:.1f} < 35).")
+        if len(ind) >= 200 and cmp_val < ema200 * 0.99 and daily_chg <= -0.5:
+            reasons.append(f"Nifty 50 trading below 200 EMA (₹{ema200:,.0f}) on negative session.")
+
+        return len(reasons) > 0, summary, reasons
+    except Exception as e:
+        print(f"[Market Shield] Error evaluating ^NSEI: {e}")
+        return False, summary, reasons
+
 def run_daily_scan():
     print("=" * 60)
     print("TradeMitra: Commencing Daily 10-Yr Validated Swing Scan...")
@@ -244,8 +289,24 @@ def run_daily_scan():
     if not telegram_token or not telegram_chat_id:
         print("[Telegram] WARNING: TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID env vars not set. Configure GitHub Secrets to enable alerts.")
 
-    # 2. Check existing open holdings for targets
+    # 2. Check existing open holdings for targets (ALWAYS runs regardless of market crash)
     check_open_positions_watchdog(telegram_token, telegram_chat_id)
+
+    # 2A. Evaluate Nifty 50 Market Cash Shield Gate (Protect capital in bad market!)
+    no_invest, nifty_info, shield_reasons = check_nifty_cash_shield()
+    print(f"[Market Shield] Nifty 50: ₹{nifty_info['cmp']} ({nifty_info['daily_chg']}%) | EMA20: ₹{nifty_info['ema20']} | RSI14: {nifty_info['rsi14']} | Cash Shield Active: {no_invest}")
+    if no_invest:
+        reason_lines = "\n".join(f"• {r}" for r in shield_reasons)
+        msg = (
+            f"🛑 <b>TRADEMITRA: MARKET IS NOT GOOD — DO NOT INVEST TODAY</b>\n\n"
+            f"⚠️ Status: <b>100% CASH SHIELD ACTIVE</b>\n"
+            f"📊 Nifty 50: <b>₹{nifty_info['cmp']:,.2f} ({nifty_info['daily_chg']:+.2f}%)</b>\n"
+            f"📉 20-Day EMA: <b>₹{nifty_info['ema20']:,.2f}</b> | RSI: <b>{nifty_info['rsi14']}</b>\n\n"
+            f"💡 <b>Why Avoid Buying Today:</b>\n{reason_lines}\n\n"
+            f"👉 <i>Stay safely in cash! Wait until Nifty recovers above its 20 EMA before deploying new capital.</i>"
+        )
+        send_telegram_alert(telegram_token, telegram_chat_id, msg)
+        return
 
     # 3. Scan watchlist for fresh A+ breakouts/pullbacks
     qualifying_setups = []

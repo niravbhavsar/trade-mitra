@@ -1368,6 +1368,7 @@ const AppState = {
     cmp: 25698.90,
     change: 0.20,
     ema20: 25270.40,
+    rsi14: 58.3,
     status: 'BULLISH'
   },
   theme: 'dark', // 'dark' or 'light'
@@ -1743,6 +1744,33 @@ function setMarketCondition(condition) {
     if (gateDesc) {
       gateDesc.textContent = "Nifty 50 is down 1.25% below its 20 EMA. Broad market is under distribution. Strategy strictly blocks aggressive swing buys. Only FMCG / Defensive havens or BTST allowed.";
     }
+  } else if (condition === 'crash') {
+    if (AppState.niftyIndex) {
+      AppState.niftyIndex.cmp = 24780.00;
+      AppState.niftyIndex.ema20 = 25320.00;
+      AppState.niftyIndex.change = -1.85;
+      AppState.niftyIndex.rsi14 = 33.5;
+      AppState.niftyIndex.status = 'CRASH_SHIELD';
+    }
+    if (regimeText) regimeText.textContent = "Market Unsafe (Hold Cash)";
+    if (badgePill) {
+      badgePill.className = "meter-badge";
+      badgePill.style.background = "var(--loss)";
+      badgePill.innerHTML = '<span class="pulse-dot" style="background:#fff"></span> Do Not Invest';
+    }
+    if (meter) meter.className = "safety-meter cautious";
+    if (regimeDesc) {
+      regimeDesc.innerHTML = '🛑 <strong>Cash Shield Active (Simulation):</strong> Broad market is falling sharply below 20 EMA &amp; weak RSI. <strong>Do not invest fresh money right now — wait in cash.</strong>';
+    }
+    if (gatePill) {
+      gatePill.className = "badge";
+      gatePill.style.background = "var(--loss)";
+      gatePill.textContent = "🛑 CASH SHIELD: DO NOT INVEST TODAY";
+    }
+    if (gateDisplay) gateDisplay.textContent = "NIFTY 50: ₹24,780.00 (-1.85%)";
+    if (gateDesc) {
+      gateDesc.textContent = "Severe market weakness detected. New swing & BTST buys are halted to protect your capital from falling knives.";
+    }
   } else {
     if (AppState.niftyIndex) {
       AppState.niftyIndex.change = 0.05;
@@ -1773,10 +1801,75 @@ function setMarketCondition(condition) {
   renderHomeView();
   if (AppState.currentView === 'scanner') renderScannerView();
   if (AppState.currentView === 'detail') renderDetailView(AppState.selectedStockSymbol);
+  if (condition === 'auto' && typeof refreshAllStockPrices === 'function') {
+    refreshAllStockPrices(true);
+  }
+}
+
+/**
+ * Evaluates institutional market safety thresholds to decide whether
+ * fresh investing should be completely paused ("Cash Shield / Do Not Invest").
+ */
+function evaluateMarketShieldStatus() {
+  const idx = AppState.niftyIndex || { cmp: 0, change: 0, ema20: 0, rsi14: 50, status: 'BULLISH' };
+  const cmp = Number(idx.cmp || 0);
+  const ema20 = Number(idx.ema20 || 0);
+  const change = Number(idx.change || 0);
+  const rsi14 = typeof idx.rsi14 === 'number' ? idx.rsi14 : null;
+
+  const belowEmaPct = (cmp > 0 && ema20 > 0) ? ((ema20 - cmp) / ema20) * 100 : 0;
+
+  // Check watchlist breadth from currently loaded live stocks
+  const pool = [...GOOD_MARKET_STOCKS, ...BAD_MARKET_STOCKS];
+  const withChange = pool.filter(s => typeof s.change === 'number');
+  const redCount = withChange.filter(s => s.change < -0.25).length;
+  const weakPct = withChange.length > 0 ? Math.round((redCount / withChange.length) * 100) : 0;
+  const withEma = pool.filter(s => typeof s.ema20 === 'number' && s.ema20 > 0 && s.cmp > 0);
+  const belowEmaCount = withEma.filter(s => s.cmp < s.ema20).length;
+  const stocksBelowEmaPct = withEma.length > 0 ? Math.round((belowEmaCount / withEma.length) * 100) : 0;
+
+  const reasons = [];
+
+  if (AppState.marketCondition === 'crash' || idx.status === 'CRASH_SHIELD') {
+    reasons.push('Crash / Cash Shield mode activated to protect capital.');
+  }
+  if (AppState.marketCondition !== 'good') {
+    if (change <= -1.25) {
+      reasons.push(`Nifty 50 dropped sharply by ${change.toFixed(2)}% today (below -1.25% panic threshold).`);
+    }
+    if (belowEmaPct >= 1.2 && rsi14 !== null && rsi14 < 40) {
+      reasons.push(`Nifty 50 is ${belowEmaPct.toFixed(1)}% below its 20-day EMA with weak RSI (${rsi14} < 40).`);
+    } else if (rsi14 !== null && rsi14 < 35) {
+      reasons.push(`Nifty 50 momentum RSI dropped to oversold danger zone (${rsi14} < 35).`);
+    }
+    if (withChange.length >= 8 && weakPct >= 75 && withEma.length >= 6 && stocksBelowEmaPct >= 70) {
+      reasons.push(`Severe broad selling: ${weakPct}% of monitored stocks are red & ${stocksBelowEmaPct}% are below 20 EMA.`);
+    }
+  }
+
+  const isNoInvest = reasons.length > 0;
+  let regime = 'GOOD';
+  if (isNoInvest) regime = 'CRASH_SHIELD';
+  else if (AppState.marketCondition === 'bad' || change < -0.5 || idx.status === 'BEARISH') regime = 'DEFENSIVE';
+  else if (idx.status === 'CHOPPY') regime = 'CHOPPY';
+
+  return {
+    isNoInvest,
+    regime,
+    reasons,
+    niftyCmp: cmp,
+    niftyChange: change,
+    niftyEma20: ema20,
+    belowEmaPct,
+    niftyRsi: rsi14,
+    weakPct,
+    stocksBelowEmaPct
+  };
 }
 
 function getActiveStockPool() {
-  const isBadMarket = AppState.marketCondition === 'bad' || 
+  const shield = evaluateMarketShieldStatus();
+  const isBadMarket = shield.isNoInvest || AppState.marketCondition === 'bad' ||
     (AppState.marketCondition === 'auto' && AppState.niftyIndex && (AppState.niftyIndex.change < -0.5 || AppState.niftyIndex.status === 'BEARISH'));
   const basePool = isBadMarket ? BAD_MARKET_STOCKS : GOOD_MARKET_STOCKS;
 
@@ -1830,6 +1923,7 @@ function switchView(viewName) {
 function renderHomeView() {
   const heroContainer = document.getElementById('hero-action-container');
   const pool = getActiveStockPool();
+  const shield = evaluateMarketShieldStatus();
 
   const heldMap = new Map();
   (AppState.openPositions || []).forEach(pos => {
@@ -1849,9 +1943,66 @@ function renderHomeView() {
 
   const is1DayMode = AppState.tradingMode === '1day';
   const modeLabel = is1DayMode ? "⚡ 1-DAY DAILY FLIP (BTST)" : "📈 2–5 DAY SWING TRADE";
-  const isBadMarket = AppState.marketCondition === 'bad';
+  const isBadMarket = AppState.marketCondition === 'bad' || shield.regime === 'DEFENSIVE';
 
-  if (!topStocks || topStocks.length === 0) {
+  if (shield.isNoInvest) {
+    const cmpStr = shield.niftyCmp ? `₹${shield.niftyCmp.toLocaleString('en-IN', { maximumFractionDigits: 0 })}` : 'Weak';
+    const chgStr = `${shield.niftyChange >= 0 ? '+' : ''}${shield.niftyChange.toFixed(2)}%`;
+    const emaStr = shield.niftyEma20 ? `₹${shield.niftyEma20.toLocaleString('en-IN', { maximumFractionDigits: 0 })}` : 'N/A';
+    const rsiStr = shield.niftyRsi !== null ? `${shield.niftyRsi}` : 'Weak';
+    const reasonBullets = shield.reasons.map(r => `<div>• ${r}</div>`).join('');
+
+    heroContainer.innerHTML = `
+      <div class="crash-shield-card">
+        <div class="hero-header" style="margin-bottom: 0.75rem;">
+          <span class="crash-shield-pill">🛑 MARKET IS NOT GOOD — DO NOT INVEST NOW</span>
+          <span style="font-size: 0.74rem; font-weight: 700; color: var(--loss);">100% CASH SHIELD</span>
+        </div>
+        <h3 style="font-size: 1.32rem; margin: 0 0 0.4rem 0; color: var(--text-main);">
+          Stay Safe in Cash Today — Avoid New Stock Purchases
+        </h3>
+        <p style="color: var(--text-muted); font-size: 0.85rem; margin: 0 0 0.65rem 0; line-height: 1.5;">
+          The broad Indian market is currently under heavy selling pressure. Buying stocks during a market downturn sharply increases the chance of losses. <strong>Your safest trade today is holding cash patiently.</strong>
+        </p>
+
+        <div class="crash-metrics-grid">
+          <div class="crash-metric-box">
+            <div class="crash-metric-label">Nifty 50 Today</div>
+            <div class="crash-metric-val">${cmpStr} (${chgStr})</div>
+          </div>
+          <div class="crash-metric-box">
+            <div class="crash-metric-label">20-Day EMA Safety</div>
+            <div class="crash-metric-val">${emaStr} (${shield.belowEmaPct > 0 ? `-${shield.belowEmaPct.toFixed(1)}% below` : 'Near'})</div>
+          </div>
+          <div class="crash-metric-box">
+            <div class="crash-metric-label">Nifty RSI (14)</div>
+            <div class="crash-metric-val">${rsiStr} ${shield.niftyRsi !== null && shield.niftyRsi < 40 ? '(Weak)' : ''}</div>
+          </div>
+          <div class="crash-metric-box">
+            <div class="crash-metric-label">Stocks Under Pressure</div>
+            <div class="crash-metric-val">${shield.weakPct}% Red</div>
+          </div>
+        </div>
+
+        <div class="crash-shield-reasons">
+          <strong style="color: var(--text-main); display: block; margin-bottom: 4px;">Why TradeMitra Blocked Fresh Buying Today:</strong>
+          ${reasonBullets}
+          <div style="margin-top: 6px; color: var(--profit); font-weight: 600;">
+            ✅ Recovery Rule: We will automatically resume buy recommendations as soon as Nifty stabilizes and reclaims its 20 EMA (${emaStr}). Existing open trades continue to be monitored below.
+          </div>
+        </div>
+
+        <div class="hero-actions-row">
+          <button class="btn btn-outline" onclick="switchView('portfolio')" style="height: 44px; font-size: 0.86rem;">
+            📊 Monitor My Existing Holdings
+          </button>
+          <button class="btn btn-outline" onclick="switchView('ipo')" style="height: 44px; font-size: 0.86rem;">
+            🚀 Check Safe Long-Term IPOs Instead
+          </button>
+        </div>
+      </div>
+    `;
+  } else if (!topStocks || topStocks.length === 0) {
     heroContainer.innerHTML = `
       <div class="card action-hero-card" style="border-color: var(--border-subtle); background: var(--bg-surface);">
         <div class="hero-header">
@@ -2096,7 +2247,7 @@ function renderHomeView() {
   }
 
   renderOpenPositionsList();
-  renderBudgetStocksSection(heldMap);
+  renderBudgetStocksSection(heldMap, shield);
 }
 
 function renderOpenPositionsList() {
@@ -2300,9 +2451,25 @@ async function simulatePositionPrice(positionId, scenario) {
 // ==========================================================================
 // 4A. Pocket-Friendly Picks (< ₹500) Section Engine
 // ==========================================================================
-function renderBudgetStocksSection(heldMap) {
+function renderBudgetStocksSection(heldMap, shieldStatus) {
   const container = document.getElementById('budget-stocks-container');
   if (!container) return;
+
+  const shield = shieldStatus || evaluateMarketShieldStatus();
+  if (shield.isNoInvest) {
+    container.innerHTML = `
+      <div class="budget-section-header">
+        <div class="budget-section-title">
+          <span>💡 Pocket-Friendly Picks (&lt; ₹500)</span>
+          <span class="badge badge-notrade" style="font-size: 0.68rem;">PAUSED FOR SAFETY</span>
+        </div>
+      </div>
+      <div class="budget-paused-box">
+        <strong>⏸️ Fresh Budget Stock Buying Paused:</strong> Even low-priced stocks fall during broad market weakness. Save your ₹5,000–₹10,000 capital safely in cash until Nifty returns to Green/Yellow Gate.
+      </div>
+    `;
+    return;
+  }
 
   const is1Day = AppState.tradingMode === '1day';
 
@@ -2928,6 +3095,11 @@ function renderScannerView(filter = 'all') {
   AppState.scannerFilter = filter;
   const tbody = document.getElementById('scanner-tbody');
   const pool = getActiveStockPool();
+  const shield = evaluateMarketShieldStatus();
+  const crashBanner = document.getElementById('scanner-crash-banner');
+  if (crashBanner) {
+    crashBanner.style.display = shield.isNoInvest ? 'block' : 'none';
+  }
   let filtered = pool;
 
   // 1. Category & Status Filter
@@ -3696,6 +3868,7 @@ function openPaperBuyModal(symbol) {
   document.getElementById('modal-buy-total-cap').textContent = `₹${totalCost.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
 
   const checks = getStockInstitutionalChecks(stock);
+  const shield = evaluateMarketShieldStatus();
   const alreadyHeld = (AppState.openPositions || []).find(p => p.symbol === stock.symbol);
   const eventWarningEl = document.getElementById('modal-buy-event-warning');
   if (eventWarningEl) {
@@ -3704,6 +3877,9 @@ function openPaperBuyModal(symbol) {
       const isMinus = pnl < 0;
       eventWarningEl.style.display = 'block';
       eventWarningEl.innerHTML = `⚠️ <strong>Already In Portfolio:</strong> You currently hold <strong>${alreadyHeld.qty} shares</strong> of ${stock.symbol} (P&L: <strong style="color: ${isMinus ? '#f87171' : '#34d399'};">${isMinus ? '-' : '+'}₹${Math.abs(pnl).toFixed(0)}</strong>). Trade Mitra rules strictly advise against averaging down on losing trades during market dips. Wait for your target or stop loss.`;
+    } else if (shield.isNoInvest) {
+      eventWarningEl.style.display = 'block';
+      eventWarningEl.innerHTML = `🛑 <strong>MARKET CRASH SHIELD ACTIVE — DO NOT INVEST:</strong> Broad market is unsafe right now (${shield.reasons[0] || 'Nifty weak below 20 EMA'}). To avoid losing money in a bad market, TradeMitra strongly recommends staying in cash instead of placing new buy orders.`;
     } else if (!checks.earningsClear) {
       eventWarningEl.style.display = 'block';
       eventWarningEl.innerHTML = `⚠️ <strong>High Event Risk:</strong> Quarterly earnings results in ${checks.earningsNotice.daysLeft} days (${checks.earningsNotice.date}). Institutional strategy advises against holding swing positions through earnings.`;
@@ -3735,11 +3911,23 @@ document.addEventListener('DOMContentLoaded', () => {
 
   const confirmBuyBtn = document.getElementById('btn-confirm-paper-buy');
   if (confirmBuyBtn) {
-    confirmBuyBtn.addEventListener('click', () => {
+    confirmBuyBtn.addEventListener('click', async () => {
       const rawSymbol = document.getElementById('modal-buy-symbol').textContent.split(' ')[0];
       const pool = getActiveStockPool();
       const stock = pool.find(s => s.symbol === rawSymbol);
       if (!stock) return;
+
+      const shield = evaluateMarketShieldStatus();
+      if (shield.isNoInvest) {
+        const proceed = await showCustomConfirm(
+          `🛑 <b>Market Unsafe — Do Not Invest Warning</b><br><br>${shield.reasons[0] || 'Nifty 50 is under selling pressure.'}<br><br>Are you sure you still want to place a practice buy order for <b>${stock.symbol}</b> during Cash Shield mode?`,
+          'Market Crash Shield Active',
+          'Buy Anyway (Practice)',
+          'Cancel (Stay in Cash)',
+          'warning'
+        );
+        if (!proceed) return;
+      }
 
       const is1Day = AppState.tradingMode === '1day';
       const target = is1Day ? stock.btstTarget : stock.swingTarget;
@@ -4111,7 +4299,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   // 6. Register PWA Service Worker with Automatic Update Reload
   if ('serviceWorker' in navigator) {
     let isReloading = false;
-    navigator.serviceWorker.register('./sw.js?v=20261205_v19').then((reg) => {
+    navigator.serviceWorker.register('./sw.js?v=20261205_v20').then((reg) => {
       reg.update().catch(() => {});
       navigator.serviceWorker.addEventListener('controllerchange', () => {
         if (isReloading) return;
@@ -4283,28 +4471,41 @@ async function handleHeaderTelegramClick() {
   const token = (AppState.telegramToken || '').trim();
   const chatId = (AppState.telegramChatId || '').trim();
 
-  showToast("✈️ Dispatching latest top swing setup to your Telegram...", "info", 3000);
+  showToast("✈️ Dispatching market status update to your Telegram...", "info", 3000);
   try {
-    const pool = getActiveStockPool();
-    const todayStock = pool.find(s => s.setup === 'BUY') || pool[0];
-    const is1Day = AppState.tradingMode === '1day';
-    const target = is1Day ? todayStock.btstTarget : todayStock.swingTarget;
-    const targetGain = is1Day ? todayStock.btstTargetGainPct : todayStock.swingTargetGainPct;
-    const stopLoss = is1Day ? todayStock.btstStopLoss : todayStock.swingStopLoss;
-    const stopLossPct = is1Day ? todayStock.btstStopLossPct : todayStock.swingStopLossPct;
-    const modeLabel = is1Day ? "1-Day BTST Quick Gain" : "2–4 Day Swing Profit";
+    const shield = evaluateMarketShieldStatus();
+    let msg = '';
 
-    const msg =
-      `📈 <b>TRADEMITRA: HIGH-PROBABILITY NSE SETUP</b>\n\n` +
-      `🏢 Stock: <b>${todayStock.symbol}</b> (${todayStock.name})\n` +
-      `⚡ Action: <b>BUY NOW (3:15 PM Check)</b>\n` +
-      `💰 Live NSE Price: <b>₹${todayStock.cmp.toFixed(2)}</b>\n` +
-      `🎯 Target Exit: <b>₹${target.toFixed(2)}</b> (+${targetGain.toFixed(1)}%)\n` +
-      `🛑 Safety Stop-Loss: <b>₹${stopLoss.toFixed(2)}</b> (-${stopLossPct.toFixed(1)}%)\n\n` +
-      `📊 <b>10-Yr Backtest Proof:</b> <b>${todayStock.tenYearWinRate}% Win Rate</b> (${todayStock.totalTested} scans)\n` +
-      `⏱️ Trading Mode: <b>${modeLabel}</b>\n` +
-      `💡 Reason: <i>${todayStock.reason}</i>\n\n` +
-      `📱 <i>Dispatched from TradeMitra App</i>`;
+    if (shield.isNoInvest) {
+      msg =
+        `🛑 <b>TRADEMITRA: MARKET IS NOT GOOD — DO NOT INVEST</b>\n\n` +
+        `⚠️ Status: <b>100% CASH SHIELD ACTIVE</b>\n` +
+        `📊 Nifty 50: <b>₹${shield.niftyCmp.toLocaleString('en-IN')} (${shield.niftyChange >= 0 ? '+' : ''}${shield.niftyChange.toFixed(2)}%)</b>\n` +
+        `📉 20-Day EMA: <b>₹${shield.niftyEma20.toLocaleString('en-IN')}</b> | RSI: <b>${shield.niftyRsi ?? 'Weak'}</b>\n\n` +
+        `💡 <b>Why Avoid Buying Today:</b>\n• ${shield.reasons.join('\n• ')}\n\n` +
+        `👉 <i>Stay safely in cash! Wait until Nifty recovers above its 20 EMA before deploying new capital.</i>`;
+    } else {
+      const pool = getActiveStockPool();
+      const todayStock = pool.find(s => s.setup === 'BUY') || pool[0];
+      const is1Day = AppState.tradingMode === '1day';
+      const target = is1Day ? todayStock.btstTarget : todayStock.swingTarget;
+      const targetGain = is1Day ? todayStock.btstTargetGainPct : todayStock.swingTargetGainPct;
+      const stopLoss = is1Day ? todayStock.btstStopLoss : todayStock.swingStopLoss;
+      const stopLossPct = is1Day ? todayStock.btstStopLossPct : todayStock.swingStopLossPct;
+      const modeLabel = is1Day ? "1-Day BTST Quick Gain" : "2–4 Day Swing Profit";
+
+      msg =
+        `📈 <b>TRADEMITRA: HIGH-PROBABILITY NSE SETUP</b>\n\n` +
+        `🏢 Stock: <b>${todayStock.symbol}</b> (${todayStock.name})\n` +
+        `⚡ Action: <b>BUY NOW (3:15 PM Check)</b>\n` +
+        `💰 Live NSE Price: <b>₹${todayStock.cmp.toFixed(2)}</b>\n` +
+        `🎯 Target Exit: <b>₹${target.toFixed(2)}</b> (+${targetGain.toFixed(1)}%)\n` +
+        `🛑 Safety Stop-Loss: <b>₹${stopLoss.toFixed(2)}</b> (-${stopLossPct.toFixed(1)}%)\n\n` +
+        `📊 <b>10-Yr Backtest Proof:</b> <b>${todayStock.tenYearWinRate}% Win Rate</b> (${todayStock.totalTested} scans)\n` +
+        `⏱️ Trading Mode: <b>${modeLabel}</b>\n` +
+        `💡 Reason: <i>${todayStock.reason}</i>\n\n` +
+        `📱 <i>Dispatched from TradeMitra App</i>`;
+    }
 
     await sendTelegramMessage(token, chatId, msg);
     showToast("✅ Live Telegram Alert dispatched to your phone!", "success", 4500);
@@ -4344,6 +4545,7 @@ function isNseMarketOpenIST() {
 function updateLiveNiftyGateUI() {
   if (AppState.marketCondition !== 'auto' || !AppState.niftyIndex) return;
   const idx = AppState.niftyIndex;
+  const shield = evaluateMarketShieldStatus();
   const cmpStr = idx.cmp.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const chgSign = idx.change >= 0 ? '+' : '';
   const gateDisplay = document.getElementById('nifty-index-display');
@@ -4357,9 +4559,24 @@ function updateLiveNiftyGateUI() {
   if (gateDisplay) gateDisplay.textContent = `NIFTY 50: ₹${cmpStr} (${chgSign}${idx.change.toFixed(2)}%)`;
 
   const isBearish = idx.change < -0.5 || idx.status === 'BEARISH';
-  const isChoppy = !isBearish && idx.status === 'CHOPPY';
+  const isChoppy = !shield.isNoInvest && !isBearish && idx.status === 'CHOPPY';
 
-  if (isBearish) {
+  if (shield.isNoInvest) {
+    if (regimeText) regimeText.textContent = "Market Unsafe (Hold Cash)";
+    if (badgePill) {
+      badgePill.className = "meter-badge";
+      badgePill.style.background = "var(--loss)";
+      badgePill.innerHTML = '<span class="pulse-dot" style="background:#fff"></span> Do Not Invest';
+    }
+    if (meter) meter.className = "safety-meter cautious";
+    if (gatePill) {
+      gatePill.className = "badge";
+      gatePill.style.background = "var(--loss)";
+      gatePill.textContent = "🛑 CASH SHIELD: DO NOT INVEST TODAY";
+    }
+    if (regimeDesc) regimeDesc.innerHTML = `🛑 <strong>Cash Shield Active:</strong> ${shield.reasons[0] || `Nifty 50 (₹${cmpStr}) is in severe downtrend.`} <strong>Do not invest fresh capital right now.</strong>`;
+    if (gateDesc) gateDesc.textContent = `Nifty 50 is at ₹${cmpStr} (${chgSign}${idx.change.toFixed(2)}%). Capital preservation mode blocked all fresh stock recommendations.`;
+  } else if (isBearish) {
     if (regimeText) regimeText.textContent = "Falling Market";
     if (badgePill) {
       badgePill.className = "meter-badge";
@@ -4516,14 +4733,17 @@ async function refreshAllStockPrices(silent = false) {
           if (batchData && batchData.quotes) {
             const niftyQ = batchData.quotes.NIFTY50;
             if (niftyQ && niftyQ.cmp > 0) {
-              AppState.niftyIndex.cmp = Number(niftyQ.cmp);
-              AppState.niftyIndex.change = Number(niftyQ.change || 0);
-              if (niftyQ.ema20) AppState.niftyIndex.ema20 = Number(niftyQ.ema20);
-              const belowEma = AppState.niftyIndex.ema20 && AppState.niftyIndex.cmp < AppState.niftyIndex.ema20;
-              AppState.niftyIndex.status = (AppState.niftyIndex.change < -0.5 || (belowEma && AppState.niftyIndex.change < 0))
-                ? 'BEARISH'
-                : (belowEma ? 'CHOPPY' : 'BULLISH');
-              updateLiveNiftyGateUI();
+              if (AppState.marketCondition === 'auto') {
+                AppState.niftyIndex.cmp = Number(niftyQ.cmp);
+                AppState.niftyIndex.change = Number(niftyQ.change || 0);
+                if (niftyQ.ema20) AppState.niftyIndex.ema20 = Number(niftyQ.ema20);
+                if (typeof niftyQ.rsi14 === 'number') AppState.niftyIndex.rsi14 = Number(niftyQ.rsi14);
+                const belowEma = AppState.niftyIndex.ema20 && AppState.niftyIndex.cmp < AppState.niftyIndex.ema20;
+                AppState.niftyIndex.status = (AppState.niftyIndex.change < -0.5 || (belowEma && AppState.niftyIndex.change < 0))
+                  ? 'BEARISH'
+                  : (belowEma ? 'CHOPPY' : 'BULLISH');
+                updateLiveNiftyGateUI();
+              }
             }
 
             const activePoolAfterMood = getActiveStockPool();
@@ -4548,10 +4768,11 @@ async function refreshAllStockPrices(silent = false) {
   // 2. Individual fallback for key stocks if batch didn't return
   if (updatedCount === 0) {
     const niftyQuote = await fetchLiveStockQuote('NIFTY50');
-    if (niftyQuote && niftyQuote.cmp > 0) {
+    if (niftyQuote && niftyQuote.cmp > 0 && AppState.marketCondition === 'auto') {
       AppState.niftyIndex.cmp = niftyQuote.cmp;
       AppState.niftyIndex.change = niftyQuote.change;
       if (niftyQuote.ema20) AppState.niftyIndex.ema20 = niftyQuote.ema20;
+      if (typeof niftyQuote.rsi14 === 'number') AppState.niftyIndex.rsi14 = Number(niftyQuote.rsi14);
       const belowEma = AppState.niftyIndex.ema20 && AppState.niftyIndex.cmp < AppState.niftyIndex.ema20;
       AppState.niftyIndex.status = (AppState.niftyIndex.change < -0.5 || (belowEma && AppState.niftyIndex.change < 0))
         ? 'BEARISH'
@@ -4779,7 +5000,7 @@ async function checkAndDispatchPositionAlerts(pos) {
 // ==========================================================================
 let last315AlertDate = null;
 function startDaily315ActionWatchdog() {
-  setInterval(() => {
+  setInterval(async () => {
     const ist = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
     const day = ist.getUTCDay();
     // Monday (1) to Friday (5)
@@ -4792,34 +5013,47 @@ function startDaily315ActionWatchdog() {
       if (hours === 15 && minutes >= 15 && minutes <= 25) {
         if (last315AlertDate !== todayStr) {
           last315AlertDate = todayStr;
-          showToast("⏰ 3:15 PM Daily Action Check: Review today's top stock before market closes at 3:30 PM!", "warning", 8000);
-          refreshAllStockPrices(true);
+          await refreshAllStockPrices(true);
 
-          // Dispatch 3:15 PM Telegram Alert directly via Cloudflare /api/telegram or Settings credentials
           const token = (AppState.telegramToken || '').trim();
           const chatId = (AppState.telegramChatId || '').trim();
-          const pool = getActiveStockPool();
-          const topStock = pool.find(s => s.setup === 'BUY') || pool[0];
-          const is1Day = AppState.tradingMode === '1day';
-          const target = is1Day ? topStock.btstTarget : topStock.swingTarget;
-          const targetGain = is1Day ? topStock.btstTargetGainPct : topStock.swingTargetGainPct;
-          const stopLoss = is1Day ? topStock.btstStopLoss : topStock.swingStopLoss;
-          const stopLossPct = is1Day ? topStock.btstStopLossPct : topStock.swingStopLossPct;
-          const entryMin = is1Day ? topStock.btstEntryMin : topStock.swingEntryMin;
-          const entryMax = is1Day ? topStock.btstEntryMax : topStock.swingEntryMax;
-          const horizon = is1Day ? "1 Day (BTST)" : "2–4 Days";
+          const shield = evaluateMarketShieldStatus();
+          let msg = '';
 
-          const msg =
-            `⏰ <b>TRADEMITRA: 3:15 PM DAILY ACTION CHECK</b>\n\n` +
-            `🏢 Top Stock: <b>${topStock.symbol}</b> (${topStock.name})\n` +
-            `🟢 Action: <b>BUY BEFORE 03:25 PM CLOSE</b>\n\n` +
-            `💵 Best Price to Buy: <b>₹${entryMin.toFixed(0)} – ₹${entryMax.toFixed(0)}</b> (CMP ₹${topStock.cmp.toFixed(2)})\n` +
-            `🎯 Profit Target: <b>₹${target.toFixed(0)} (+${targetGain.toFixed(1)}%)</b>\n` +
-            `🛑 Safety Stop: <b>₹${stopLoss.toFixed(0)} (-${stopLossPct.toFixed(1)}%)</b>\n` +
-            `⏱ Horizon: <b>${horizon}</b>\n\n` +
-            `📊 <b>10-Year Track Record:</b> <b>${topStock.tenYearWinRate}% Win Rate</b> (${topStock.totalTested} scans)\n` +
-            `💡 <b>Setup Reason:</b> ${topStock.reason}\n\n` +
-            `👉 <i>Execute in TradeMitra or with your broker before market closes at 3:30 PM!</i>`;
+          if (shield.isNoInvest) {
+            showToast("🛑 3:15 PM Cash Shield Active: Market is NOT good — stay in cash today!", "error", 9000);
+            msg =
+              `🛑 <b>TRADEMITRA: 3:15 PM CASH SHIELD — DO NOT INVEST</b>\n\n` +
+              `⚠️ Decision: <b>HOLD 100% CASH TODAY (Avoid Buying)</b>\n` +
+              `📊 Nifty 50: <b>₹${shield.niftyCmp.toLocaleString('en-IN')} (${shield.niftyChange >= 0 ? '+' : ''}${shield.niftyChange.toFixed(2)}%)</b>\n` +
+              `📉 20-Day EMA: <b>₹${shield.niftyEma20.toLocaleString('en-IN')}</b> | RSI: <b>${shield.niftyRsi ?? 'Weak'}</b>\n\n` +
+              `💡 <b>Risk Signals:</b>\n• ${shield.reasons.join('\n• ')}\n\n` +
+              `👉 <i>Capital preservation comes first! Wait patiently until Nifty recovers above its 20 EMA.</i>`;
+          } else {
+            showToast("⏰ 3:15 PM Daily Action Check: Review today's top stock before market closes at 3:30 PM!", "warning", 8000);
+            const pool = getActiveStockPool();
+            const topStock = pool.find(s => s.setup === 'BUY') || pool[0];
+            const is1Day = AppState.tradingMode === '1day';
+            const target = is1Day ? topStock.btstTarget : topStock.swingTarget;
+            const targetGain = is1Day ? topStock.btstTargetGainPct : topStock.swingTargetGainPct;
+            const stopLoss = is1Day ? topStock.btstStopLoss : topStock.swingStopLoss;
+            const stopLossPct = is1Day ? topStock.btstStopLossPct : topStock.swingStopLossPct;
+            const entryMin = is1Day ? topStock.btstEntryMin : topStock.swingEntryMin;
+            const entryMax = is1Day ? topStock.btstEntryMax : topStock.swingEntryMax;
+            const horizon = is1Day ? "1 Day (BTST)" : "2–4 Days";
+
+            msg =
+              `⏰ <b>TRADEMITRA: 3:15 PM DAILY ACTION CHECK</b>\n\n` +
+              `🏢 Top Stock: <b>${topStock.symbol}</b> (${topStock.name})\n` +
+              `🟢 Action: <b>BUY BEFORE 03:25 PM CLOSE</b>\n\n` +
+              `💵 Best Price to Buy: <b>₹${entryMin.toFixed(0)} – ₹${entryMax.toFixed(0)}</b> (CMP ₹${topStock.cmp.toFixed(2)})\n` +
+              `🎯 Profit Target: <b>₹${target.toFixed(0)} (+${targetGain.toFixed(1)}%)</b>\n` +
+              `🛑 Safety Stop: <b>₹${stopLoss.toFixed(0)} (-${stopLossPct.toFixed(1)}%)</b>\n` +
+              `⏱ Horizon: <b>${horizon}</b>\n\n` +
+              `📊 <b>10-Year Track Record:</b> <b>${topStock.tenYearWinRate}% Win Rate</b> (${topStock.totalTested} scans)\n` +
+              `💡 <b>Setup Reason:</b> ${topStock.reason}\n\n` +
+              `👉 <i>Execute in TradeMitra or with your broker before market closes at 3:30 PM!</i>`;
+          }
 
           sendTelegramMessage(token, chatId, msg).catch(() => {});
         }
@@ -4886,6 +5120,7 @@ window.filterIpoList = filterIpoList;
 window.fetchLiveIpos = fetchLiveIpos;
 window.renderBudgetStocksSection = renderBudgetStocksSection;
 window.renderScannerView = renderScannerView;
+window.evaluateMarketShieldStatus = evaluateMarketShieldStatus;
 
 
 
