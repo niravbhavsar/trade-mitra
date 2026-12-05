@@ -2665,5 +2665,32 @@ body.light-theme .tm-toast {
   color: #7dd3fc;
 }
 
+.ipo-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.68rem;
+  font-weight: 800;
+  padding: 2px 9px;
+  border-radius: var(--radius-full);
+  letter-spacing: 0.3px;
+}
+
+.ipo-status-pill.open {
+  background: rgba(16, 185, 129, 0.18);
+  color: var(--profit);
+  border: 1px solid rgba(16, 185, 129, 0.45);
+}
+
+.ipo-status-pill.upcoming {
+  background: rgba(14, 165, 233, 0.14);
+  color: #38bdf8;
+  border: 1px solid rgba(14, 165, 233, 0.35);
+}
+
+.ipo-card.ipo-is-open {
+  box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.22);
+}
+
 
 

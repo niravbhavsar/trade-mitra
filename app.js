@@ -1145,101 +1145,163 @@ const BUDGET_NSE_STOCKS = [
   }
 ];
 
+// Live-synced baseline fallback (always refreshed dynamically via /api/ipo + ipos.markets)
 const CURRENT_AND_UPCOMING_IPOS = [
   {
-    id: "ipo_ntpcgreen",
-    name: "NTPC Green Energy Ltd",
-    sector: "Renewable Energy / PSU Solar & Wind",
-    issueDates: "Open / Recent",
-    priceBand: "₹102 – ₹108",
-    lotSize: 138,
-    minInvestment: 14904,
-    issueSize: "₹10,000 Cr (100% Fresh Issue)",
-    qibSubscription: "3.28× (Strong)",
-    verdict: "APPLY",
-    verdictLabel: "APPLY (Strong Long-Term)",
-    verdictClass: "apply",
-    bestPrice: "₹108 (Always bid at Cut-Off Price)",
-    bestDay: "Day 2 or Day 3 (Before 2:00 PM)",
-    rationale: "Backed by Maharatna PSU NTPC with 26 GW green pipeline by 2030. 100% fresh issue means all funds go directly to capacity expansion and debt retirement.",
-    longTermOutlook: "High Conviction Long-Term Buy: Essential clean-energy play in India's energy transition. Hold for 3–5 years compounder potential.",
-    risks: "Capital intensive industry with interest rate sensitivity. High initial valuation multiples."
-  },
-  {
-    id: "ipo_waaree",
-    name: "Waaree Energies Ltd",
-    sector: "Solar PV Module Manufacturer",
-    issueDates: "Recently Listed / Super Momentum",
-    priceBand: "₹1,427 – ₹1,503",
-    lotSize: 9,
-    minInvestment: 13527,
-    issueSize: "₹4,321 Cr",
-    qibSubscription: "214.6× (Record Breaking)",
-    verdict: "APPLY",
-    verdictLabel: "APPLY (Long-Term Winner)",
-    verdictClass: "apply",
-    bestPrice: "₹1,503 (Cut-Off Price)",
-    bestDay: "Day 2 or Day 3 (Post 2 PM QIB Surge)",
-    rationale: "India's largest solar module manufacturer with 12 GW installed capacity. Huge domestic and US export order book.",
-    longTermOutlook: "Multi-year thematic winner. Clean balance sheet and exponential profit growth driven by global decarbonization.",
-    risks: "Raw material (polysilicon) price volatility and dependency on trade tariffs."
-  },
-  {
-    id: "ipo_swiggy",
-    name: "Swiggy Limited",
-    sector: "Consumer Tech / Food Delivery & Quick Commerce (Instamart)",
-    issueDates: "Listed / Watched",
-    priceBand: "₹371 – ₹390",
-    lotSize: 38,
-    minInvestment: 14820,
-    issueSize: "₹11,327 Cr",
-    qibSubscription: "6.02×",
+    id: "ipo_encubeethicals",
+    symbol: "ENCUBE",
+    name: "Encube Ethicals Limited",
+    board: "Mainboard",
+    sector: "Mainboard IPO • NSE, BSE (Topical Pharma CDMO)",
+    status: "OPEN",
+    openDate: "03-Dec-2026",
+    closingDate: "07-Dec-2026",
+    openIso: "2026-12-03",
+    closingIso: "2026-12-07",
+    issueDates: "03-Dec-2026 to 07-Dec-2026",
+    priceBand: "₹625 – ₹657",
+    lotSize: 22,
+    minInvestment: 14454,
+    issueSize: "₹2,830.79 Cr (100% OFS)",
+    qibSubscription: "QIB 1.40× | Total 2.23×",
     verdict: "CAUTION",
-    verdictLabel: "CAUTION (Wait for Dips)",
+    verdictLabel: "CAUTION (100% Promoter/PE Exit)",
     verdictClass: "caution",
-    bestPrice: "₹390 (Cut-Off Price)",
-    bestDay: "Day 3 (Only if QIB > 3×)",
-    rationale: "Duopoly with Zomato in food delivery and top-3 in quick commerce. However, Instamart is currently loss-making due to aggressive dark store capex.",
-    longTermOutlook: "Long-term tech compounder IF quick commerce turns EBITDA positive in 4–6 quarters. Prefer staggered SIP on post-listing dips.",
-    risks: "Severe burn in quick commerce vs Blinkit & Zepto. High employee stock option (ESOP) overhead."
+    bestPrice: "₹657 (Always tick \"Cut-Off Price\")",
+    bestDay: "Closing Day (07-Dec-2026) between 1:00 PM – 2:30 PM (check QIB > 2×)",
+    rationale: "100% Offer For Sale (₹2,830.79 Cr) — proceeds go to exiting shareholders, not company expansion. Live NSE demand: Total 2.23× | QIB 1.40×.",
+    longTermOutlook: "Because the entire issue is Offer For Sale (OFS), wait to see Day-3 QIB crossing 2.5×–3× and monitor post-listing operating margins before large long-term allocation.",
+    risks: "Zero fresh growth capital enters the business; heavy PE/promoter stake exit overhang."
   },
   {
-    id: "ipo_afcons",
-    name: "Afcons Infrastructure Ltd",
-    sector: "Infrastructure EPC / Shapoorji Pallonji Group",
-    issueDates: "Recent / Watchlist",
-    priceBand: "₹440 – ₹463",
-    lotSize: 32,
-    minInvestment: 14816,
-    issueSize: "₹5,430 Cr",
-    qibSubscription: "3.99×",
+    id: "ipo_tmctransformersindia",
+    symbol: "TMCINDIA",
+    name: "TMC Transformers (India) Limited",
+    board: "Mainboard",
+    sector: "Mainboard IPO • NSE, BSE (Power & Distribution Transformers)",
+    status: "OPEN",
+    openDate: "04-Dec-2026",
+    closingDate: "08-Dec-2026",
+    openIso: "2026-12-04",
+    closingIso: "2026-12-08",
+    issueDates: "04-Dec-2026 to 08-Dec-2026",
+    priceBand: "₹611 – ₹642",
+    lotSize: 23,
+    minInvestment: 14766,
+    issueSize: "₹550 Cr (100% Fresh Issue)",
+    qibSubscription: "QIB 0.00× | Total 0.14×",
     verdict: "APPLY",
-    verdictLabel: "APPLY (Value / Long-Term)",
+    verdictLabel: "APPLY (On Final Day if QIB > 2×)",
     verdictClass: "apply",
-    bestPrice: "₹463 (Cut-Off Price)",
-    bestDay: "Day 3 (After 1:00 PM)",
-    rationale: "Global engineering powerhouse handling complex infra (Atal Tunnel, Chenab Railway Bridge). Robust order book > ₹34,000 Cr.",
-    longTermOutlook: "Moderate 12–15% steady compounder. Beneficiary of India's long-term infrastructure boom.",
-    risks: "Heavy working capital cycle and promoter group leverage."
+    bestPrice: "₹642 (Always tick \"Cut-Off Price\")",
+    bestDay: "Closing Day (08-Dec-2026) between 1:00 PM – 2:30 PM (check QIB > 2×)",
+    rationale: "100% Fresh Issue (₹550 Cr) — all capital goes into capacity expansion and working capital for power grid transformer demand.",
+    longTermOutlook: "Strong long-term capital structure with 100% Fresh Issue aligned to India's power transmission & renewable grid capex.",
+    risks: "QIB institutions typically bid on Day 3; wait until 08-Dec afternoon to confirm QIB institutional participation > 2×."
   },
   {
-    id: "ipo_sagility",
-    name: "Sagility India Ltd",
-    sector: "Healthcare IT / US Payer & Provider Solutions",
-    issueDates: "Recent / Neutral",
-    priceBand: "₹28 – ₹30",
-    lotSize: 500,
-    minInvestment: 15000,
-    issueSize: "₹2,106 Cr (100% OFS)",
-    qibSubscription: "3.52×",
-    verdict: "AVOID",
-    verdictLabel: "AVOID (100% OFS & Heavy Debt)",
-    verdictClass: "avoid",
-    bestPrice: "N/A (Avoid for Long-Term)",
-    bestDay: "Skip / Do Not Apply",
-    rationale: "100% Offer For Sale (OFS) means zero IPO capital enters the company. Entirely private equity promoter exit. High customer concentration with top 5 US payers.",
-    longTermOutlook: "Avoid for long-term wealth creation. Better IT & Healthcare alternatives available at reasonable valuations with clean promoter structures.",
-    risks: "100% OFS, high goodwill on books, low profit margin profile."
+    id: "ipo_integrismedtech",
+    symbol: "INTEGRIS",
+    name: "Integris Medtech Limited",
+    board: "Mainboard",
+    sector: "Mainboard IPO • NSE, BSE (Medical Devices & Lab Equipment)",
+    status: "OPEN",
+    openDate: "04-Dec-2026",
+    closingDate: "08-Dec-2026",
+    openIso: "2026-12-04",
+    closingIso: "2026-12-08",
+    issueDates: "04-Dec-2026 to 08-Dec-2026",
+    priceBand: "₹450 – ₹473",
+    lotSize: 31,
+    minInvestment: 14663,
+    issueSize: "₹1,112.6 Cr (54% Fresh / 46% OFS)",
+    qibSubscription: "QIB 0.00× | Total 0.08×",
+    verdict: "CAUTION",
+    verdictLabel: "CAUTION (Mixed Issue / Track QIB)",
+    verdictClass: "caution",
+    bestPrice: "₹473 (Always tick \"Cut-Off Price\")",
+    bestDay: "Closing Day (08-Dec-2026) between 1:00 PM – 2:30 PM (check QIB > 2×)",
+    rationale: "Mixed issue (54% Fresh Issue, 46% OFS) worth ₹1,112.6 Cr. Watch Day-3 institutional QIB demand before committing.",
+    longTermOutlook: "Healthcare & medtech growth sector, but balanced 46% OFS requires Day-3 QIB validation (> 2×) before applying for long-term hold.",
+    risks: "Early subscription is slow (0.08× total so far) and nearly half the issue is secondary OFS."
+  },
+  {
+    id: "ipo_travelstacktech",
+    symbol: "TRAVELPLUS",
+    name: "Travelstack Tech Limited",
+    board: "Mainboard",
+    sector: "Mainboard IPO • NSE, BSE (Travel Technology Platform)",
+    status: "OPEN",
+    openDate: "04-Dec-2026",
+    closingDate: "08-Dec-2026",
+    openIso: "2026-12-04",
+    closingIso: "2026-12-08",
+    issueDates: "04-Dec-2026 to 08-Dec-2026",
+    priceBand: "₹166 – ₹175",
+    lotSize: 83,
+    minInvestment: 14525,
+    issueSize: "₹662.65 Cr (30% Fresh / 70% OFS)",
+    qibSubscription: "QIB 0.24× | Total 0.15×",
+    verdict: "CAUTION",
+    verdictLabel: "CAUTION (70% OFS / Track QIB)",
+    verdictClass: "caution",
+    bestPrice: "₹175 (Always tick \"Cut-Off Price\")",
+    bestDay: "Closing Day (08-Dec-2026) between 1:00 PM – 2:30 PM (check QIB > 2×)",
+    rationale: "70% Offer For Sale (₹462.65 Cr OFS out of ₹662.65 Cr total). QIB bidding stands at 0.24×.",
+    longTermOutlook: "High OFS ratio limits direct growth capital. Prefer applying only if final-day QIB crosses 3×, or evaluate post-listing price stability.",
+    risks: "70% promoter/investor share sale and cyclical travel demand sensitivity."
+  },
+  {
+    id: "ipo_milestonegears",
+    symbol: "MILEGEARS",
+    name: "Milestone Gears Limited",
+    board: "Mainboard",
+    sector: "Mainboard IPO • NSE, BSE (Precision Gears & Auto Components)",
+    status: "UPCOMING",
+    openDate: "08-Dec-2026",
+    closingDate: "10-Dec-2026",
+    openIso: "2026-12-08",
+    closingIso: "2026-12-10",
+    issueDates: "08-Dec-2026 to 10-Dec-2026",
+    priceBand: "₹211 – ₹222",
+    lotSize: 65,
+    minInvestment: 14430,
+    issueSize: "₹975 Cr (82% Fresh / 18% OFS)",
+    qibSubscription: "Opens 08-Dec-2026",
+    verdict: "APPLY",
+    verdictLabel: "APPLY (High Fresh Capital Quality)",
+    verdictClass: "apply",
+    bestPrice: "₹222 (Always tick \"Cut-Off Price\")",
+    bestDay: "Closing Day (10-Dec-2026) between 1:00 PM – 2:30 PM (check QIB > 2×)",
+    rationale: "82% Fresh Issue out of ₹975 Cr — funds go directly into capacity expansion and debt reduction.",
+    longTermOutlook: "High-quality fresh capital deployment in industrial/EV precision gearing. Track Day-2/Day-3 QIB demand once bidding opens.",
+    risks: "Wait for QIB institutional subscription > 2× on 10-Dec-2026 before finalizing application."
+  },
+  {
+    id: "ipo_veritasfinance",
+    symbol: "",
+    name: "Veritas Finance Ltd.",
+    board: "Mainboard",
+    sector: "Mainboard IPO • BSE, NSE (MSME & Micro-Enterprise NBFC)",
+    status: "UPCOMING",
+    openDate: "09-Dec-2026",
+    closingDate: "11-Dec-2026",
+    openIso: "2026-12-09",
+    closingIso: "2026-12-11",
+    issueDates: "09-Dec-2026 to 11-Dec-2026",
+    priceBand: "₹333 – ₹351",
+    lotSize: 41,
+    minInvestment: 14391,
+    issueSize: "₹1,183.57 Cr (76% Fresh / 24% OFS)",
+    qibSubscription: "Opens 09-Dec-2026",
+    verdict: "APPLY",
+    verdictLabel: "APPLY (High Fresh Capital Quality)",
+    verdictClass: "apply",
+    bestPrice: "₹351 (Always tick \"Cut-Off Price\")",
+    bestDay: "Closing Day (11-Dec-2026) between 1:00 PM – 2:30 PM (check QIB > 2×)",
+    rationale: "76% Fresh Issue out of ₹1,183.57 Cr directly strengthens Tier-1 NBFC lending capital.",
+    longTermOutlook: "Strong Tier-1 capital boost for MSME credit growth; good long-term compounding candidate if QIB subscribes strongly.",
+    risks: "NBFC credit cycle risk in micro/MSME borrower segments."
   }
 ];
 
@@ -1267,6 +1329,9 @@ const AppState = {
   openPositions: INITIAL_OPEN_POSITIONS,
   tradeJournal: INITIAL_JOURNAL,
   customStocks: [],
+  liveIpos: null,
+  ipoMeta: null,
+  ipoFilter: 'all',
   scannerFilter: 'all',
   scannerSearchQuery: '',
   pin: '5189',
@@ -1653,7 +1718,12 @@ function switchView(viewName) {
 
   if (viewName === 'home') renderHomeView();
   else if (viewName === 'scanner') renderScannerView('all');
-  else if (viewName === 'ipo') renderIpoView('all');
+  else if (viewName === 'ipo') {
+    renderIpoView(AppState.ipoFilter || 'all');
+    if (!AppState.liveIpos && typeof fetchLiveIpos === 'function') {
+      fetchLiveIpos(true);
+    }
+  }
   else if (viewName === 'detail') renderDetailView(AppState.selectedStockSymbol);
   else if (viewName === 'portfolio') renderPortfolioView();
   else if (viewName === 'settings') renderSettingsView();
@@ -2287,20 +2357,229 @@ function renderBudgetStocksSection(heldMap) {
 }
 
 // ==========================================================================
-// 4B. IPO Hub & Research Intelligence Engine
+// 4B. IPO Hub & Live Exchange Research Intelligence Engine
 // ==========================================================================
+function getIstTodayIso() {
+  const ist = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
+  const y = ist.getUTCFullYear();
+  const m = String(ist.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(ist.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function getActiveIpoPool() {
+  if (Array.isArray(AppState.liveIpos) && AppState.liveIpos.length > 0) {
+    return AppState.liveIpos;
+  }
+  const todayIso = getIstTodayIso();
+  return CURRENT_AND_UPCOMING_IPOS
+    .filter(ipo => !ipo.closingIso || ipo.closingIso >= todayIso)
+    .map(ipo => {
+      const isOpenNow = ipo.openIso && ipo.closingIso && ipo.openIso <= todayIso && ipo.closingIso >= todayIso;
+      return {
+        ...ipo,
+        status: isOpenNow ? 'OPEN' : (ipo.openIso && ipo.openIso > todayIso ? 'UPCOMING' : ipo.status)
+      };
+    });
+}
+
+function updateHomeIpoTeaser() {
+  const subEl = document.getElementById('home-ipo-teaser-sub');
+  const badgeEl = document.getElementById('home-ipo-teaser-badge');
+  const pool = getActiveIpoPool();
+  const openList = pool.filter(i => i.status === 'OPEN');
+  const upcomingList = pool.filter(i => i.status === 'UPCOMING');
+
+  if (badgeEl) {
+    badgeEl.textContent = openList.length > 0 ? `🔥 ${openList.length} OPEN NOW` : 'LIVE IPO FEED';
+  }
+  if (subEl) {
+    if (openList.length > 0) {
+      const names = openList.slice(0, 3).map(i => i.name.replace(/\s+(Limited|Ltd\.?)$/i, '')).join(', ');
+      const suffix = openList.length > 3 ? ` + ${openList.length - 3} more` : '';
+      subEl.innerHTML = `<strong>Open Today:</strong> ${names}${suffix} (${upcomingList.length} upcoming). Tap to check Apply vs Avoid verdicts!`;
+    } else if (upcomingList.length > 0) {
+      subEl.textContent = `${upcomingList.length} upcoming IPOs queued. Tap to review long-term Apply verdicts & best bid dates.`;
+    }
+  }
+}
+
+async function fetchLiveIpos(silent = true) {
+  const statusEl = document.getElementById('ipo-live-status');
+  const btnEl = document.getElementById('btn-refresh-ipo');
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.textContent = '⏳ Syncing NSE...';
+  }
+  if (statusEl) {
+    statusEl.className = 'badge badge-hold';
+    statusEl.textContent = '🔄 Fetching live NSE/BSE IPOs...';
+  }
+
+  let loadedFromApi = false;
+
+  // 1. Primary: Cloudflare Pages Edge Function /api/ipo (NSE + Chittorgarh + IPOs.markets)
+  try {
+    const res = await fetch('/api/ipo', { headers: { 'Accept': 'application/json' }, cache: 'no-cache' });
+    if (res.ok) {
+      const data = await res.json();
+      if (data && data.success && Array.isArray(data.ipos) && data.ipos.length > 0) {
+        AppState.liveIpos = data.ipos;
+        AppState.ipoMeta = {
+          asOfDateIST: data.asOfDateIST,
+          openCount: data.openCount,
+          upcomingCount: data.upcomingCount,
+          sources: data.sources || ['NSE India', 'Chittorgarh'],
+          updatedAt: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true })
+        };
+        loadedFromApi = true;
+      }
+    }
+  } catch (e) {
+    // Fallback below if running locally without Cloudflare Pages worker
+  }
+
+  // 2. Fallback: Direct Open-CORS IPOs.markets NSE/BSE live subscription feed + baseline merge
+  if (!loadedFromApi) {
+    try {
+      const mRes = await fetch('https://ipos.markets/api/v1/subscription', { cache: 'no-cache' });
+      if (mRes.ok) {
+        const mJson = await mRes.json();
+        const openIssues = (mJson.issues || []).filter(i => i.status === 'open');
+        if (openIssues.length > 0) {
+          const todayIso = getIstTodayIso();
+          const baseline = getActiveIpoPool();
+          const bySym = new Map(baseline.filter(b => b.symbol).map(b => [b.symbol.toUpperCase(), b]));
+          const merged = [...baseline];
+
+          await Promise.allSettled(
+            openIssues.slice(0, 8).map(async (item) => {
+              const sym = (item.symbol || '').toUpperCase();
+              let qibTimes = null;
+              let totalTimes = item.total_times !== null && item.total_times !== undefined ? Number(item.total_times) : null;
+              try {
+                if (item.path) {
+                  const dRes = await fetch(`https://ipos.markets${item.path}`, { cache: 'no-cache' });
+                  if (dRes.ok) {
+                    const det = await dRes.json();
+                    if (det.categories && det.categories.QIB && det.categories.QIB.times !== undefined) {
+                      qibTimes = Number(det.categories.QIB.times);
+                    }
+                    if (det.total_times !== null && det.total_times !== undefined) {
+                      totalTimes = Number(det.total_times);
+                    }
+                  }
+                }
+              } catch (e) {}
+
+              const qibStr = qibTimes !== null
+                ? `QIB ${qibTimes.toFixed(2)}× | Total ${(totalTimes ?? qibTimes).toFixed(2)}×`
+                : (totalTimes !== null ? `Total ${totalTimes.toFixed(2)}× (Live)` : 'Live Bidding Active');
+
+              if (sym && bySym.has(sym)) {
+                const target = bySym.get(sym);
+                target.status = 'OPEN';
+                target.qibSubscription = qibStr;
+              } else {
+                const board = item.board === 'sme' ? 'SME' : 'Mainboard';
+                merged.push({
+                  id: `ipo_${(item.slug || sym || item.name).replace(/[^a-z0-9]/gi, '').toLowerCase()}`,
+                  symbol: sym,
+                  name: item.name,
+                  board,
+                  sector: `${board} IPO • Live NSE/BSE`,
+                  status: 'OPEN',
+                  openDate: todayIso,
+                  closingDate: '',
+                  issueDates: `Open Today (${item.as_of ? item.as_of.slice(0, 10) : todayIso})`,
+                  priceBand: 'Check Broker / ASBA',
+                  lotSize: null,
+                  minInvestment: board === 'SME' ? 120000 : 14500,
+                  issueSize: `${board} Issue`,
+                  qibSubscription: qibStr,
+                  verdict: 'CAUTION',
+                  verdictLabel: board === 'SME' ? 'SME IPO (High Risk / ₹1L+ Lot)' : 'LIVE OPEN (Verify QIB > 2×)',
+                  verdictClass: 'caution',
+                  bestPrice: 'Always tick "Cut-Off Price" (Upper Band)',
+                  bestDay: 'Apply on Closing Day (1–2 PM) only if QIB > 2×',
+                  rationale: `Currently open live on NSE/BSE (${qibStr}).`,
+                  longTermOutlook: board === 'SME'
+                    ? 'SME IPO requires ₹1,00,000+ minimum lot and carries lower post-listing liquidity.'
+                    : 'Review DRHP profit consistency & Fresh Issue % before applying for long-term hold.',
+                  risks: 'Verify QIB institutional subscription > 2× on final day before bidding.'
+                });
+              }
+            })
+          );
+
+          merged.sort((a, b) => {
+            if (a.status !== b.status) return a.status === 'OPEN' ? -1 : 1;
+            if ((a.board || '') !== (b.board || '')) return a.board === 'Mainboard' ? -1 : 1;
+            return 0;
+          });
+
+          AppState.liveIpos = merged;
+          AppState.ipoMeta = {
+            asOfDateIST: todayIso,
+            openCount: merged.filter(x => x.status === 'OPEN').length,
+            upcomingCount: merged.filter(x => x.status === 'UPCOMING').length,
+            sources: ['IPOs.markets (NSE/BSE Live)'],
+            updatedAt: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true })
+          };
+          loadedFromApi = true;
+        }
+      }
+    } catch (e) {}
+  }
+
+  if (btnEl) {
+    btnEl.disabled = false;
+    btnEl.textContent = '🔄 Refresh Live IPOs';
+  }
+
+  updateHomeIpoTeaser();
+  if (AppState.currentView === 'ipo') {
+    renderIpoView(AppState.ipoFilter || 'all');
+  }
+
+  if (!silent) {
+    if (loadedFromApi) {
+      showToast(`✅ Synced ${AppState.ipoMeta.openCount} currently open & ${AppState.ipoMeta.upcomingCount} upcoming IPOs!`, 'success', 3500);
+    } else {
+      showToast('⚠️ Live IPO feed unreachable right now. Showing latest verified schedule.', 'warning', 3500);
+    }
+  }
+}
+
 function renderIpoView(filter = 'all') {
+  AppState.ipoFilter = filter;
   const container = document.getElementById('ipo-list-container');
   if (!container) return;
 
-  // Update active chip
+  // Update active chip strictly within #view-ipo
   document.querySelectorAll('#view-ipo .filter-chip').forEach(chip => {
     const chipFilter = chip.getAttribute('data-filter') || 'all';
     chip.classList.toggle('active', chipFilter === filter);
   });
 
-  const list = CURRENT_AND_UPCOMING_IPOS.filter(ipo => {
+  const pool = getActiveIpoPool();
+  const statusEl = document.getElementById('ipo-live-status');
+  if (statusEl) {
+    const openCount = pool.filter(i => i.status === 'OPEN').length;
+    const upcCount = pool.filter(i => i.status === 'UPCOMING').length;
+    if (AppState.ipoMeta) {
+      statusEl.className = 'badge badge-buy';
+      statusEl.textContent = `🟢 Live (${AppState.ipoMeta.asOfDateIST}): ${openCount} Open Now • ${upcCount} Upcoming • ${AppState.ipoMeta.updatedAt}`;
+    } else {
+      statusEl.className = 'badge badge-hold';
+      statusEl.textContent = `📅 Schedule (${getIstTodayIso()}): ${openCount} Open Now • ${upcCount} Upcoming`;
+    }
+  }
+
+  const list = pool.filter(ipo => {
     if (filter === 'all') return true;
+    if (filter === 'open') return ipo.status === 'OPEN';
+    if (filter === 'upcoming') return ipo.status === 'UPCOMING';
     if (filter === 'apply') return ipo.verdict === 'APPLY';
     if (filter === 'caution') return ipo.verdict === 'CAUTION';
     if (filter === 'avoid') return ipo.verdict === 'AVOID';
@@ -2312,64 +2591,85 @@ function renderIpoView(filter = 'all') {
       <div class="card" style="text-align: center; color: var(--text-muted); padding: 2.5rem 1rem;">
         <div style="font-size: 1.8rem; margin-bottom: 0.5rem;">🔍</div>
         <div style="font-weight: 700; color: var(--text-main); font-size: 0.95rem;">No IPOs found in this category</div>
-        <div style="font-size: 0.8rem; margin-top: 0.25rem;">Switch filter to "All IPOs" to review all tracked issues.</div>
+        <div style="font-size: 0.8rem; margin-top: 0.25rem;">Switch filter to "All Open &amp; Upcoming" to view active issues.</div>
       </div>
     `;
     return;
   }
 
-  container.innerHTML = list.map(ipo => `
-    <div class="ipo-card verdict-${ipo.verdictClass}">
-      <div class="ipo-card-header">
-        <div>
-          <div class="ipo-company-name">${ipo.name}</div>
-          <div class="ipo-company-sub">${ipo.sector} • ${ipo.issueDates}</div>
-        </div>
-        <span class="ipo-verdict-pill ${ipo.verdictClass}">
-          ${ipo.verdict === 'APPLY' ? '✅' : (ipo.verdict === 'CAUTION' ? '⚠️' : '⛔')} ${ipo.verdictLabel}
-        </span>
-      </div>
+  container.innerHTML = list.map(ipo => {
+    const isOpen = ipo.status === 'OPEN';
+    const statusBadge = isOpen
+      ? `<span class="ipo-status-pill open">🔥 OPEN NOW${ipo.closingDate ? ` • Closes ${ipo.closingDate}` : ''}</span>`
+      : `<span class="ipo-status-pill upcoming">⏳ UPCOMING${ipo.openDate ? ` • Opens ${ipo.openDate}` : ''}</span>`;
+    const boardBadge = ipo.board === 'SME'
+      ? `<span class="badge" style="background: rgba(245, 158, 11, 0.14); color: #fbbf24; font-size: 0.66rem; margin-left: 6px;">SME BOARD</span>`
+      : `<span class="badge" style="background: rgba(14, 165, 233, 0.14); color: #38bdf8; font-size: 0.66rem; margin-left: 6px;">MAINBOARD</span>`;
 
-      <div class="ipo-specs-grid">
-        <div class="ipo-spec-item">
-          <span class="ipo-spec-label">Price Band</span>
-          <span class="ipo-spec-val">${ipo.priceBand}</span>
-        </div>
-        <div class="ipo-spec-item">
-          <span class="ipo-spec-label">Lot Size / Min ₹</span>
-          <span class="ipo-spec-val">${ipo.lotSize} shares (₹${ipo.minInvestment.toLocaleString('en-IN')})</span>
-        </div>
-        <div class="ipo-spec-item">
-          <span class="ipo-spec-label">Issue Size</span>
-          <span class="ipo-spec-val">${ipo.issueSize}</span>
-        </div>
-        <div class="ipo-spec-item">
-          <span class="ipo-spec-label">QIB Smart Money</span>
-          <span class="ipo-spec-val" style="color: ${ipo.qibSubscription.includes('Strong') || ipo.qibSubscription.includes('Record') || parseFloat(ipo.qibSubscription) >= 2 ? 'var(--profit)' : 'var(--text-main)'};">${ipo.qibSubscription}</span>
-        </div>
-      </div>
+    const lotDisplay = ipo.lotSize
+      ? `${ipo.lotSize} shares (~₹${(ipo.minInvestment || 14500).toLocaleString('en-IN')})`
+      : `~₹${(ipo.minInvestment || 14500).toLocaleString('en-IN')} / Lot`;
 
-      <div class="ipo-guidance-box">
-        <div class="ipo-guidance-item">
-          <span style="font-weight: 700; color: var(--primary); min-width: 140px;">🎯 Best Price to Bid:</span>
-          <span><strong>${ipo.bestPrice}</strong></span>
-        </div>
-        <div class="ipo-guidance-item">
-          <span style="font-weight: 700; color: #38bdf8; min-width: 140px;">📅 Best Day to Apply:</span>
-          <span><strong>${ipo.bestDay}</strong></span>
-        </div>
-        <div class="ipo-guidance-item" style="margin-top: 4px;">
-          <span style="font-weight: 700; color: var(--text-main); min-width: 140px;">💡 Strategy Rationale:</span>
-          <span>${ipo.rationale}</span>
-        </div>
-      </div>
+    const qibText = ipo.qibSubscription || 'Opens Soon';
+    const qibStrong = /strong|record/i.test(qibText) || (typeof ipo.qibTimes === 'number' && ipo.qibTimes >= 2) || (typeof ipo.totalTimes === 'number' && ipo.totalTimes >= 2);
 
-      <div class="ipo-longterm-box">
-        <div><strong>🏆 Long-Term Investment View:</strong> ${ipo.longTermOutlook}</div>
-        <div style="margin-top: 4px; font-size: 0.74rem; color: var(--text-dim);"><strong>⚠️ Key Risks:</strong> ${ipo.risks}</div>
+    return `
+      <div class="ipo-card verdict-${ipo.verdictClass} ${isOpen ? 'ipo-is-open' : ''}">
+        <div class="ipo-card-header">
+          <div>
+            <div style="display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 4px;">
+              ${statusBadge}
+              ${boardBadge}
+            </div>
+            <div class="ipo-company-name">${ipo.name}${ipo.symbol ? ` <span style="font-size: 0.78rem; color: var(--primary); font-family: var(--font-mono);">(${ipo.symbol})</span>` : ''}</div>
+            <div class="ipo-company-sub">${ipo.sector} • ${ipo.issueDates}</div>
+          </div>
+          <span class="ipo-verdict-pill ${ipo.verdictClass}">
+            ${ipo.verdict === 'APPLY' ? '✅' : (ipo.verdict === 'CAUTION' ? '⚠️' : '⛔')} ${ipo.verdictLabel}
+          </span>
+        </div>
+
+        <div class="ipo-specs-grid">
+          <div class="ipo-spec-item">
+            <span class="ipo-spec-label">Price Band</span>
+            <span class="ipo-spec-val">${ipo.priceBand}</span>
+          </div>
+          <div class="ipo-spec-item">
+            <span class="ipo-spec-label">Est. Lot / Min ₹</span>
+            <span class="ipo-spec-val">${lotDisplay}</span>
+          </div>
+          <div class="ipo-spec-item">
+            <span class="ipo-spec-label">Issue Size &amp; Type</span>
+            <span class="ipo-spec-val">${ipo.issueSize}</span>
+          </div>
+          <div class="ipo-spec-item">
+            <span class="ipo-spec-label">Live Subscription (QIB)</span>
+            <span class="ipo-spec-val" style="color: ${qibStrong ? 'var(--profit)' : 'var(--text-main)'};">${qibText}</span>
+          </div>
+        </div>
+
+        <div class="ipo-guidance-box">
+          <div class="ipo-guidance-item">
+            <span style="font-weight: 700; color: var(--primary); min-width: 140px;">🎯 Best Price to Bid:</span>
+            <span><strong>${ipo.bestPrice}</strong></span>
+          </div>
+          <div class="ipo-guidance-item">
+            <span style="font-weight: 700; color: #38bdf8; min-width: 140px;">📅 Best Day to Apply:</span>
+            <span><strong>${ipo.bestDay}</strong></span>
+          </div>
+          <div class="ipo-guidance-item" style="margin-top: 4px;">
+            <span style="font-weight: 700; color: var(--text-main); min-width: 140px;">💡 Strategy Rationale:</span>
+            <span>${ipo.rationale}</span>
+          </div>
+        </div>
+
+        <div class="ipo-longterm-box">
+          <div><strong>🏆 Long-Term Investment View:</strong> ${ipo.longTermOutlook}</div>
+          <div style="margin-top: 4px; font-size: 0.74rem; color: var(--text-dim);"><strong>⚠️ Key Risks:</strong> ${ipo.risks}</div>
+        </div>
       </div>
-    </div>
-  `).join('');
+    `;
+  }).join('');
 }
 
 function filterIpoList(filter) {
@@ -3654,7 +3954,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   // 6. Register PWA Service Worker with Automatic Update Reload
   if ('serviceWorker' in navigator) {
     let isReloading = false;
-    navigator.serviceWorker.register('./sw.js?v=20261030_v15').then((reg) => {
+    navigator.serviceWorker.register('./sw.js?v=20261205_v18').then((reg) => {
       reg.update().catch(() => {});
       navigator.serviceWorker.addEventListener('controllerchange', () => {
         if (isReloading) return;
@@ -3668,10 +3968,12 @@ window.addEventListener('DOMContentLoaded', async () => {
   // Initial View
   const initialHash = window.location.hash.replace('#', '') || 'home';
   switchView(initialHash);
+  updateHomeIpoTeaser();
 
-  // Background live stock price refresh from NSE
+  // Background live stock price & IPO feed refresh from NSE
   setTimeout(() => {
     refreshAllStockPrices(true);
+    fetchLiveIpos(true);
   }, 1000);
 });
 
@@ -3684,8 +3986,8 @@ function initNavigation() {
     });
   });
 
-  // Filter Chips in Find Stocks
-  document.querySelectorAll('.filter-chip').forEach(chip => {
+  // Filter Chips strictly inside Find Stocks
+  document.querySelectorAll('#view-scanner .filter-chip').forEach(chip => {
     chip.addEventListener('click', () => {
       const filter = chip.getAttribute('data-filter') || 'all';
       AppState.scannerFilter = filter;
@@ -4279,6 +4581,7 @@ window.showCustomAlert = showCustomAlert;
 window.showCustomConfirm = showCustomConfirm;
 window.renderIpoView = renderIpoView;
 window.filterIpoList = filterIpoList;
+window.fetchLiveIpos = fetchLiveIpos;
 window.renderBudgetStocksSection = renderBudgetStocksSection;
 window.renderScannerView = renderScannerView;
 

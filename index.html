@@ -31,7 +31,7 @@
   <title>TradeMitra — Simple Indian Stock Research & Daily Gain</title>
 
   <link rel="manifest" href="manifest.json">
-  <link rel="stylesheet" href="app.css?v=20261119_v17">
+  <link rel="stylesheet" href="app.css?v=20261205_v18">
   <!-- TradingView Lightweight Charts Standalone CDN -->
   <script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
 </head>
@@ -175,9 +175,9 @@
           <div>
             <div style="font-weight: 700; color: var(--text-main); font-size: 0.92rem; display: flex; align-items: center; gap: 6px;">
               <span>Current &amp; Upcoming IPO Research</span>
-              <span class="badge badge-buy" style="font-size: 0.65rem;">NEW FEATURE</span>
+              <span id="home-ipo-teaser-badge" class="badge badge-buy" style="font-size: 0.65rem;">LIVE IPO FEED</span>
             </div>
-            <div style="font-size: 0.76rem; color: var(--text-muted); margin-top: 2px;">
+            <div id="home-ipo-teaser-sub" style="font-size: 0.76rem; color: var(--text-muted); margin-top: 2px;">
               Clear verdicts: Apply or Avoid for Long-Term, plus best bid price &amp; application day!
             </div>
           </div>
@@ -491,19 +491,28 @@
          VIEW 6: IPO HUB (CURRENT & UPCOMING IPOS)
          ======================================================== -->
     <section id="view-ipo" class="view-section">
-      <div class="section-header" style="flex-wrap: wrap; gap: 0.5rem;">
+      <div class="section-header" style="flex-wrap: wrap; gap: 0.75rem;">
         <div>
-          <h2 class="section-title">IPO Hub 🚀 (Current &amp; Upcoming IPOs)</h2>
-          <span style="font-size: 0.8rem; color: var(--text-muted);">
-            Actionable research on Indian IPOs: Apply or Avoid for Long-Term, best price &amp; application day.
-          </span>
+          <h2 class="section-title">IPO Hub 🚀 (Current Open &amp; Upcoming IPOs)</h2>
+          <div style="font-size: 0.8rem; color: var(--text-muted); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 2px;">
+            <span>Live NSE/BSE IPO feed: Apply or Avoid for Long-Term, best bid price &amp; application day.</span>
+            <span id="ipo-live-status" class="badge badge-hold" style="font-size: 0.68rem;">🔄 Checking live NSE IPOs...</span>
+          </div>
         </div>
-        <div class="ipo-filter-chips" style="display: flex; gap: 6px; flex-wrap: wrap;">
-          <button class="filter-chip active" data-filter="all" onclick="filterIpoList('all')">All IPOs</button>
-          <button class="filter-chip" data-filter="apply" onclick="filterIpoList('apply')">🟢 Apply (Long-Term)</button>
-          <button class="filter-chip" data-filter="caution" onclick="filterIpoList('caution')">🟡 Caution</button>
-          <button class="filter-chip" data-filter="avoid" onclick="filterIpoList('avoid')">🔴 Avoid</button>
+        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+          <button type="button" id="btn-refresh-ipo" class="btn btn-outline" onclick="fetchLiveIpos(false)" style="width: auto; padding: 0.35rem 0.75rem; font-size: 0.76rem;">
+            🔄 Refresh Live IPOs
+          </button>
         </div>
+      </div>
+
+      <div class="ipo-filter-chips" style="display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 1rem;">
+        <button class="filter-chip active" data-filter="all" onclick="filterIpoList('all')">All Open &amp; Upcoming</button>
+        <button class="filter-chip" data-filter="open" onclick="filterIpoList('open')">🔥 Open Now</button>
+        <button class="filter-chip" data-filter="upcoming" onclick="filterIpoList('upcoming')">⏳ Upcoming</button>
+        <button class="filter-chip" data-filter="apply" onclick="filterIpoList('apply')">🟢 Apply (Long-Term)</button>
+        <button class="filter-chip" data-filter="caution" onclick="filterIpoList('caution')">🟡 Caution</button>
+        <button class="filter-chip" data-filter="avoid" onclick="filterIpoList('avoid')">🔴 Avoid</button>
       </div>
 
       <!-- Golden Rules for IPO Investing Box -->
@@ -934,6 +943,6 @@
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 
   <!-- Application Logic -->
-  <script src="app.js?v=20261119_v17"></script>
+  <script src="app.js?v=20261205_v18"></script>
 </body>
 </html>
