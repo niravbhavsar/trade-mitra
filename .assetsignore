@@ -6,7 +6,13 @@ package-lock.json
 bun.lockb
 node_modules/
 .git/
+.github/
+research/
+netlify/
 _headers
 _redirects
 .env.example
 .wrangler/
+netlify.toml
+README.md
+HOW_TO_USE.md
