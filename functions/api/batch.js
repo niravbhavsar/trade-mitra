@@ -31,17 +31,17 @@ function calcRsi(closes, period = 14) {
 export async function onRequestGet(context) {
   const url = new URL(context.request.url);
   const rawSymbols = url.searchParams.get('symbols') ||
-    'NIFTY50,ICICIBANK,RELIANCE,TCS,HDFCBANK,INFY,LT,BHARTIARTL,TATAMOTORS,SBIN,ITC,TRENT,TATAPOWER,ZOMATO,BEL,HAL,CDSL';
+    'NIFTY50,ICICIBANK,RELIANCE,TCS,HDFCBANK,INFY,LT,BHARTIARTL,SBIN,ITC,ETERNAL,BEL,HAL,CDSL,BANKBARODA';
 
   const symbolList = rawSymbols.split(',')
-    .map(s => s.trim().toUpperCase().replace(/[^A-Z0-9^]/g, ''))
+    .map(s => s.trim().toUpperCase().replace(/[^A-Z0-9^&]/g, ''))
     .filter(Boolean);
 
   const quotes = {};
 
   await Promise.all(symbolList.map(async (sym) => {
     try {
-      const yahooTicker = (sym === 'NIFTY50' || sym === 'NSEI' || sym === '^NSEI') ? '%5ENSEI' : `${sym}.NS`;
+      const yahooTicker = (sym === 'NIFTY50' || sym === 'NSEI' || sym === '^NSEI') ? '%5ENSEI' : encodeURIComponent(`${sym}.NS`);
       const targetUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${yahooTicker}?range=3mo&interval=1d`;
       const res = await fetch(targetUrl, {
         headers: {

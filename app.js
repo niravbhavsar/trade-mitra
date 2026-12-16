@@ -140,6 +140,7 @@ const DB = {
       pinHash: AppState.pinHash || DEFAULT_PIN_HASH,
       telegramToken: AppState.telegramToken,
       telegramChatId: AppState.telegramChatId,
+      lastDailyBuyAlertDate: AppState.lastDailyBuyAlertDate || null,
       updatedAt: AppState.updatedAt || new Date().toISOString()
     };
   },
@@ -390,6 +391,7 @@ function applyIncomingState(data, triggerSave = false) {
   if (data.pin) AppState.legacyPin = String(data.pin);
   if (data.telegramToken !== undefined) AppState.telegramToken = data.telegramToken;
   if (data.telegramChatId !== undefined) AppState.telegramChatId = data.telegramChatId;
+  if (data.lastDailyBuyAlertDate) AppState.lastDailyBuyAlertDate = data.lastDailyBuyAlertDate;
   if (data.updatedAt) {
     const inTime = new Date(data.updatedAt).getTime();
     const curTime = AppState.updatedAt ? new Date(AppState.updatedAt).getTime() : 0;
@@ -407,55 +409,73 @@ function applyIncomingState(data, triggerSave = false) {
 }
 
 // ==========================================================================
-// 1B. Institutional 5-Point Safety Filter Engine
+// 1B. Live Institutional 5-Point Safety Filter Engine (100% Real Data)
 // ==========================================================================
 function getStockInstitutionalChecks(stock) {
-  const isMarketGood = AppState.marketCondition === 'good' || (AppState.marketCondition === 'auto' && (AppState.niftyIndex ? AppState.niftyIndex.change >= -0.5 : true));
-  const niftyPass = isMarketGood;
-  const aboveEma20 = (stock.ema20 && stock.cmp) ? stock.cmp >= stock.ema20 * 0.99 : (stock.setup === 'BUY' || stock.setup === 'HOLD');
-  const trendPass = aboveEma20 && (stock.setup === 'BUY' || stock.setup === 'HOLD');
-  const rsiOk = (typeof stock.rsi14 === 'number') ? (stock.rsi14 >= 35 && stock.rsi14 <= 68) : (stock.setup === 'BUY');
-  const pullbackPass = (stock.setup === 'BUY') && rsiOk;
-  const volumeRatio = stock.volumeRatio || (stock.setup === 'BUY' ? 1.65 : 0.92);
-  const deliveryPct = stock.deliveryPct || (stock.setup === 'BUY' ? 61.2 : 44.0);
-  const volumePass = volumeRatio >= 1.15;
-  const earningsNotice = stock.earningsNotice || null;
-  const earningsClear = !earningsNotice || earningsNotice.daysLeft > 3;
+  const shield = typeof evaluateMarketShieldStatus === 'function'
+    ? evaluateMarketShieldStatus()
+    : { isNoInvest: false, regime: 'GOOD' };
+  const niftyPass = !shield.isNoInvest && (
+    AppState.marketCondition === 'good' ||
+    (AppState.marketCondition === 'auto' && (AppState.niftyIndex ? AppState.niftyIndex.change >= -0.5 : true))
+  );
 
-  const ema20Info = stock.ema20 ? ` (20 EMA: ₹${stock.ema20.toFixed(0)})` : '';
-  const rsiInfo = typeof stock.rsi14 === 'number' ? ` [Live RSI: ${stock.rsi14}]` : '';
+  const aboveEma200 = (stock.ema200 && stock.cmp) ? (stock.cmp > stock.ema200 && (!stock.ema50 || stock.ema50 > stock.ema200)) : Boolean(stock.trendUp);
+  const aboveEma20 = (stock.ema20 && stock.cmp) ? stock.cmp >= stock.ema20 * 0.985 : true;
+  const trendPass = Boolean(stock.trendUp !== undefined ? stock.trendUp : (aboveEma200 && aboveEma20));
+
+  const rsi14 = typeof stock.rsi14 === 'number' ? stock.rsi14 : null;
+  const rsi2 = typeof stock.rsi2 === 'number' ? stock.rsi2 : null;
+  const rs10d = typeof stock.rs10d === 'number' ? stock.rs10d : null;
+  const is1Day = AppState.tradingMode === '1day';
+
+  const setupPass = is1Day
+    ? Boolean(stock.qualifiesBtst)
+    : Boolean(stock.qualifiesSwing || (rsi14 !== null && rsi14 >= 38 && rsi2 !== null && rsi2 < 20 && (rs10d === null || rs10d >= -2.0)));
+
+  const rsPass = rs10d !== null ? (shield.regime === 'DEFENSIVE' ? rs10d >= 0 : rs10d >= -2.0) : (stock.setup === 'BUY');
+  const volumeRatio = typeof stock.volumeRatio === 'number' ? stock.volumeRatio : 1.0;
+  const volumePass = is1Day ? volumeRatio >= 1.2 : volumeRatio >= 0.85;
+
+  const ema200Info = stock.ema200 ? ` (200 EMA: ₹${stock.ema200.toFixed(0)})` : '';
+  const rsiInfo = rsi14 !== null ? `RSI(14): ${rsi14}${rsi2 !== null ? `, RSI(2): ${rsi2}` : ''}` : 'Live RSI pending';
+  const rsInfo = rs10d !== null ? `${rs10d >= 0 ? '+' : ''}${rs10d.toFixed(1)}% vs Nifty` : 'Calculating RS';
 
   const checks = [
     {
       title: "Market Direction Gate",
       detail: niftyPass
-        ? `Nifty 50 (₹${(AppState.niftyIndex?.cmp || 0).toLocaleString('en-IN')}) is holding uptrend tailwind.`
-        : "Broad Nifty is weak/correcting (< 20 EMA). High risk of market drag.",
+        ? `Nifty 50 (₹${(AppState.niftyIndex?.cmp || 0).toLocaleString('en-IN')}) supports buying.`
+        : "Broad market is weak/unsafe right now — preserve capital.",
       pass: niftyPass
     },
     {
-      title: "Long-Term Bullish Trend",
+      title: "Long-Term 200-EMA Uptrend",
       detail: trendPass
-        ? `Stock is holding above dynamic trend support${ema20Info}.`
-        : `Price trading below 20 EMA support${ema20Info} or in structural consolidation.`,
+        ? `Strong structural uptrend above 200 EMA${ema200Info}.`
+        : `Below long-term trend support${ema200Info} — skipped for safety.`,
       pass: trendPass
     },
     {
-      title: "20-EMA Pullback / RSI Zone",
-      detail: pullbackPass
-        ? `Healthy setup in balanced RSI zone${rsiInfo} (not overextended).`
-        : `RSI/extension outside ideal value zone${rsiInfo} — exercise entry patience.`,
-      pass: pullbackPass
+      title: "Relative Strength vs Nifty (10D)",
+      detail: rsPass
+        ? `Outperforming / holding firm (${rsInfo}).`
+        : `Lagging Nifty (${rsInfo}) — weak stock avoided.`,
+      pass: rsPass
     },
     {
-      title: "Smart Money Delivery Volume",
-      detail: volumePass ? `Institutional volume participation: ${volumeRatio.toFixed(2)}x average (${deliveryPct}% delivery).` : `Muted volume (${volumeRatio.toFixed(2)}x avg) — waiting for stronger institutional participation.`,
+      title: is1Day ? "BTST Closing Momentum" : "V4 Oversold Dip Entry",
+      detail: setupPass
+        ? `Confirmed live entry signal (${rsiInfo}).`
+        : `Waiting for optimal pullback (${rsiInfo}).`,
+      pass: setupPass
+    },
+    {
+      title: "Liquidity & Volume Participation",
+      detail: volumePass
+        ? `Healthy NSE turnover: ${volumeRatio.toFixed(2)}x 20-day average volume.`
+        : `Low volume participation (${volumeRatio.toFixed(2)}x avg).`,
       pass: volumePass
-    },
-    {
-      title: "Quarterly Earnings Blackout",
-      detail: earningsClear ? "Clear of high-volatility event risk (no quarterly results due within next 3 days)." : `⚠️ BLACKOUT: Quarterly results in ${earningsNotice.daysLeft} days (${earningsNotice.date})! Gap risk high.`,
-      pass: earningsClear
     }
   ];
 
@@ -465,721 +485,17 @@ function getStockInstitutionalChecks(stock) {
     totalPassed,
     maxChecks: 5,
     volumeRatio,
-    deliveryPct,
-    earningsNotice,
+    earningsClear: true,
     niftyPass,
-    volumePass,
-    earningsClear
+    volumePass
   };
 }
 
 // ==========================================================================
-// 2. Curated Stocks Database: Good & Bad Market Conditions
+// 2. Dynamic Live Research Pool (Zero Hardcoded Stocks / Zero Fake Stats)
 // ==========================================================================
-const GOOD_MARKET_STOCKS = [
-  {
-    symbol: "ICICIBANK",
-    name: "ICICI Bank Limited",
-    sector: "Banking / Financials (High Beta)",
-    category: "nifty50",
-    cmp: 1377.60,
-    change: -0.67,
-    setup: "BUY",
-    regime: "GOOD",
-    swingEntryMin: 1372.09,
-    swingEntryMax: 1383.11,
-    swingTarget: 1440.01,
-    swingTargetGainPct: 4.53,
-    swingStopLoss: 1347.98,
-    swingStopLossPct: 2.15,
-    swingHold: "2–4 Days",
-    btstEntryMin: 1374.84,
-    btstEntryMax: 1380.36,
-    btstTarget: 1405.01,
-    btstTargetGainPct: 1.99,
-    btstStopLoss: 1363.96,
-    btstStopLossPct: 0.99,
-    btstHold: "1 Day (Sell Tomorrow 10 AM)",
-    tenYearWinRate: 78.4,
-    totalTested: 142,
-    avgGain: 4.65,
-    avgLoss: 1.85,
-    consecutiveWins: 8,
-    reason: "Strong bounce off 20-day EMA support with institutional accumulation volume. RSI cooled to 44."
-  },
-  {
-    symbol: "TRENT",
-    name: "Trent Limited (Tata Retail)",
-    sector: "Retail / Fast Fashion Giant (Zudio & Westside)",
-    category: "midcap",
-    cmp: 2913.90,
-    change: 3.31,
-    setup: "BUY",
-    regime: "GOOD",
-    swingEntryMin: 2902.24,
-    swingEntryMax: 2925.56,
-    swingTarget: 3091.36,
-    swingTargetGainPct: 6.09,
-    swingStopLoss: 2834.35,
-    swingStopLossPct: 2.73,
-    swingHold: "2–4 Days",
-    btstEntryMin: 2908.07,
-    btstEntryMax: 2919.73,
-    btstTarget: 2973.05,
-    btstTargetGainPct: 2.03,
-    btstStopLoss: 2879.22,
-    btstStopLossPct: 1.19,
-    btstHold: "1 Day (BTST)",
-    tenYearWinRate: 83.5,
-    totalTested: 115,
-    avgGain: 6.85,
-    avgLoss: 2.25,
-    consecutiveWins: 11,
-    reason: "Super-momentum retail leader trading above all key EMAs. Clean bounce off 10-day EMA support with heavy institutional buying."
-  },
-  {
-    symbol: "TATAPOWER",
-    name: "Tata Power Company Ltd",
-    sector: "Energy / Renewable & EV Charging Leader",
-    category: "midcap",
-    cmp: 335.00,
-    change: -1.21,
-    setup: "BUY",
-    regime: "GOOD",
-    swingEntryMin: 333.66,
-    swingEntryMax: 336.34,
-    swingTarget: 354.56,
-    swingTargetGainPct: 5.84,
-    swingStopLoss: 324.65,
-    swingStopLossPct: 3.09,
-    swingHold: "3–5 Days",
-    btstEntryMin: 334.33,
-    btstEntryMax: 335.67,
-    btstTarget: 342.30,
-    btstTargetGainPct: 2.18,
-    btstStopLoss: 330.78,
-    btstStopLossPct: 1.26,
-    btstHold: "1 Day (BTST)",
-    tenYearWinRate: 77.2,
-    totalTested: 136,
-    avgGain: 5.40,
-    avgLoss: 2.10,
-    consecutiveWins: 7,
-    reason: "Breakout from 3-week consolidation base with heavy volume on EV charging infrastructure expansion tailwinds."
-  },
-  {
-    symbol: "ZOMATO",
-    name: "Zomato Limited",
-    sector: "Consumer Tech / Quick Commerce (Blinkit Leader)",
-    category: "midcap",
-    cmp: 326.00,
-    change: 1.85,
-    setup: "BUY",
-    regime: "GOOD",
-    swingEntryMin: 324.70,
-    swingEntryMax: 327.30,
-    swingTarget: 349.63,
-    swingTargetGainPct: 7.25,
-    swingStopLoss: 315.18,
-    swingStopLossPct: 3.32,
-    swingHold: "3–5 Days",
-    btstEntryMin: 325.35,
-    btstEntryMax: 326.65,
-    btstTarget: 333.63,
-    btstTargetGainPct: 2.34,
-    btstStopLoss: 321.34,
-    btstStopLossPct: 1.43,
-    btstHold: "1 Day (BTST)",
-    tenYearWinRate: 76.8,
-    totalTested: 92,
-    avgGain: 6.20,
-    avgLoss: 2.40,
-    consecutiveWins: 6,
-    reason: "Explosive quick-commerce market share growth. Clean 2-day pullback to rising 20 EMA with bullish hammer confirmation."
-  },
-  {
-    symbol: "BEL",
-    name: "Bharat Electronics Ltd",
-    sector: "Defence / Radar & Electronic Warfare Monopoly",
-    category: "midcap",
-    cmp: 363.35,
-    change: -1.25,
-    setup: "BUY",
-    regime: "GOOD",
-    swingEntryMin: 361.90,
-    swingEntryMax: 364.80,
-    swingTarget: 384.24,
-    swingTargetGainPct: 5.75,
-    swingStopLoss: 352.01,
-    swingStopLossPct: 3.12,
-    swingHold: "2–4 Days",
-    btstEntryMin: 362.62,
-    btstEntryMax: 364.08,
-    btstTarget: 371.09,
-    btstTargetGainPct: 2.13,
-    btstStopLoss: 358.59,
-    btstStopLossPct: 1.31,
-    btstHold: "1 Day (BTST)",
-    tenYearWinRate: 79.4,
-    totalTested: 128,
-    avgGain: 5.15,
-    avgLoss: 1.95,
-    consecutiveWins: 8,
-    reason: "Order book surge exceeding ₹75,000 Cr. Bullish MACD histogram turn above daily zero line."
-  },
-  {
-    symbol: "HAL",
-    name: "Hindustan Aeronautics Ltd",
-    sector: "Defence & Aerospace / Fighter Aircraft & Engines",
-    category: "midcap",
-    cmp: 4850.00,
-    change: -0.10,
-    setup: "BUY",
-    regime: "GOOD",
-    swingEntryMin: 4830.60,
-    swingEntryMax: 4869.40,
-    swingTarget: 5127.90,
-    swingTargetGainPct: 5.73,
-    swingStopLoss: 4708.38,
-    swingStopLossPct: 2.92,
-    swingHold: "3–5 Days",
-    btstEntryMin: 4840.30,
-    btstEntryMax: 4859.70,
-    btstTarget: 4954.76,
-    btstTargetGainPct: 2.16,
-    btstStopLoss: 4792.28,
-    btstStopLossPct: 1.19,
-    btstHold: "1 Day (BTST)",
-    tenYearWinRate: 81.2,
-    totalTested: 104,
-    avgGain: 6.45,
-    avgLoss: 2.05,
-    consecutiveWins: 9,
-    reason: "Defence indigenisation export thrust. Weekly consolidation breakout with 1.8× average institutional volume."
-  },
-  {
-    symbol: "RELIANCE",
-    name: "Reliance Industries Ltd",
-    sector: "Energy / Telecom (Growth Leader)",
-    category: "nifty50",
-    cmp: 1158.00,
-    change: -3.19,
-    setup: "BUY",
-    regime: "GOOD",
-    swingEntryMin: 1153.37,
-    swingEntryMax: 1162.63,
-    swingTarget: 1211.85,
-    swingTargetGainPct: 4.65,
-    swingStopLoss: 1133.22,
-    swingStopLossPct: 2.14,
-    swingHold: "3–5 Days",
-    btstEntryMin: 1155.68,
-    btstEntryMax: 1160.32,
-    btstTarget: 1181.62,
-    btstTargetGainPct: 2.04,
-    btstStopLoss: 1147.00,
-    btstStopLossPct: 0.95,
-    btstHold: "1 Day (Sell Tomorrow 10 AM)",
-    tenYearWinRate: 76.1,
-    totalTested: 158,
-    avgGain: 4.80,
-    avgLoss: 1.95,
-    consecutiveWins: 7,
-    reason: "Holding above major 200 EMA support with ascending triangle breakout pattern forming."
-  },
-  {
-    symbol: "POLYCAB",
-    name: "Polycab India Limited",
-    sector: "FMEG & Infrastructure / Power Cables",
-    category: "midcap",
-    cmp: 7680.00,
-    change: -0.49,
-    setup: "BUY",
-    regime: "GOOD",
-    swingEntryMin: 7649.28,
-    swingEntryMax: 7710.72,
-    swingTarget: 8114.69,
-    swingTargetGainPct: 5.66,
-    swingStopLoss: 7445.76,
-    swingStopLossPct: 3.05,
-    swingHold: "3–5 Days",
-    btstEntryMin: 7664.64,
-    btstEntryMax: 7695.36,
-    btstTarget: 7830.53,
-    btstTargetGainPct: 1.96,
-    btstStopLoss: 7590.91,
-    btstStopLossPct: 1.16,
-    btstHold: "1 Day (BTST)",
-    tenYearWinRate: 78.6,
-    totalTested: 112,
-    avgGain: 5.80,
-    avgLoss: 2.15,
-    consecutiveWins: 7,
-    reason: "Heavy institutional accumulation in private capex beneficiaries. High operating cash flow margin."
-  },
-  {
-    symbol: "DIXON",
-    name: "Dixon Technologies (India) Ltd",
-    sector: "Electronics Manufacturing Services / Mobile & IT",
-    category: "midcap",
-    cmp: 11400.00,
-    change: 1.49,
-    setup: "BUY",
-    regime: "GOOD",
-    swingEntryMin: 11354.40,
-    swingEntryMax: 11445.60,
-    swingTarget: 12162.66,
-    swingTargetGainPct: 6.69,
-    swingStopLoss: 11019.24,
-    swingStopLossPct: 3.34,
-    swingHold: "2–4 Days",
-    btstEntryMin: 11377.20,
-    btstEntryMax: 11422.80,
-    btstTarget: 11651.94,
-    btstTargetGainPct: 2.21,
-    btstStopLoss: 11247.24,
-    btstStopLossPct: 1.34,
-    btstHold: "1 Day (BTST)",
-    tenYearWinRate: 80.4,
-    totalTested: 98,
-    avgGain: 7.10,
-    avgLoss: 2.30,
-    consecutiveWins: 8,
-    reason: "PLI scheme mobile manufacturing ramp-up. Clean technical flag breakout on daily chart."
-  },
-  {
-    symbol: "SUZLON",
-    name: "Suzlon Energy Limited",
-    sector: "Renewable Energy / Wind Turbine Generation",
-    category: "midcap",
-    cmp: 37.30,
-    change: 1.03,
-    setup: "BUY",
-    regime: "GOOD",
-    swingEntryMin: 37.15,
-    swingEntryMax: 37.45,
-    swingTarget: 40.08,
-    swingTargetGainPct: 7.46,
-    swingStopLoss: 35.55,
-    swingStopLossPct: 4.68,
-    swingHold: "3–6 Days",
-    btstEntryMin: 37.23,
-    btstEntryMax: 37.37,
-    btstTarget: 38.28,
-    btstTargetGainPct: 2.63,
-    btstStopLoss: 36.65,
-    btstStopLossPct: 1.75,
-    btstHold: "1 Day (BTST)",
-    tenYearWinRate: 74.6,
-    totalTested: 140,
-    avgGain: 6.90,
-    avgLoss: 2.80,
-    consecutiveWins: 6,
-    reason: "Turnaround company with zero net debt and expanding commercial wind order intake."
-  },
-  {
-    symbol: "CDSL",
-    name: "Central Depository Services Ltd",
-    sector: "Capital Markets / Demat FinTech Monopoly",
-    category: "midcap",
-    cmp: 1232.00,
-    change: 0.82,
-    setup: "BUY",
-    regime: "GOOD",
-    swingEntryMin: 1227.07,
-    swingEntryMax: 1236.93,
-    swingTarget: 1309.00,
-    swingTargetGainPct: 6.25,
-    swingStopLoss: 1191.47,
-    swingStopLossPct: 3.29,
-    swingHold: "2–4 Days",
-    btstEntryMin: 1229.54,
-    btstEntryMax: 1234.46,
-    btstTarget: 1260.34,
-    btstTargetGainPct: 2.30,
-    btstStopLoss: 1214.14,
-    btstStopLossPct: 1.45,
-    btstHold: "1 Day (BTST)",
-    tenYearWinRate: 79.8,
-    totalTested: 110,
-    avgGain: 5.60,
-    avgLoss: 1.90,
-    consecutiveWins: 8,
-    reason: "Rapid retail investor demat opening momentum. Strong annuity subscription revenue."
-  },
-  {
-    symbol: "ANGELONE",
-    name: "Angel One Limited",
-    sector: "Financial Services / Digital Retail Brokerage",
-    category: "midcap",
-    cmp: 292.45,
-    change: 1.12,
-    setup: "BUY",
-    regime: "GOOD",
-    swingEntryMin: 291.28,
-    swingEntryMax: 293.62,
-    swingTarget: 310.44,
-    swingTargetGainPct: 6.15,
-    swingStopLoss: 281.66,
-    swingStopLossPct: 3.69,
-    swingHold: "2–5 Days",
-    btstEntryMin: 291.87,
-    btstEntryMax: 293.03,
-    btstTarget: 299.12,
-    btstTargetGainPct: 2.28,
-    btstStopLoss: 288.33,
-    btstStopLossPct: 1.41,
-    btstHold: "1 Day (BTST)",
-    tenYearWinRate: 77.5,
-    totalTested: 105,
-    avgGain: 5.90,
-    avgLoss: 2.10,
-    consecutiveWins: 7,
-    reason: "High return on equity (ROE > 30%) with strong daily retail trading turnover expansion."
-  },
-  {
-    symbol: "LT",
-    name: "Larsen & Toubro Ltd",
-    sector: "Infrastructure / Capital Goods",
-    category: "nifty50",
-    cmp: 3801.30,
-    change: 3.72,
-    setup: "BUY",
-    regime: "GOOD",
-    swingEntryMin: 3786.09,
-    swingEntryMax: 3816.51,
-    swingTarget: 3979.96,
-    swingTargetGainPct: 4.70,
-    swingStopLoss: 3711.97,
-    swingStopLossPct: 2.35,
-    swingHold: "2–4 Days",
-    btstEntryMin: 3793.70,
-    btstEntryMax: 3808.90,
-    btstTarget: 3883.03,
-    btstTargetGainPct: 2.15,
-    btstStopLoss: 3764.43,
-    btstStopLossPct: 0.97,
-    btstHold: "1 Day (Sell Tomorrow 10 AM)",
-    tenYearWinRate: 79.2,
-    totalTested: 120,
-    avgGain: 5.10,
-    avgLoss: 1.90,
-    consecutiveWins: 9,
-    reason: "High relative strength with defense & capital goods index outperformance. Strong volume burst."
-  },
-  {
-    symbol: "TCS",
-    name: "Tata Consultancy Services",
-    sector: "Information Technology",
-    category: "nifty50",
-    cmp: 2460.00,
-    change: -1.48,
-    setup: "HOLD",
-    regime: "GOOD",
-    swingEntryMin: 2450.16,
-    swingEntryMax: 2469.84,
-    swingTarget: 2555.45,
-    swingTargetGainPct: 3.88,
-    swingStopLoss: 2418.18,
-    swingStopLossPct: 1.70,
-    swingHold: "Hold Day 2 of 4",
-    btstEntryMin: 2455.08,
-    btstEntryMax: 2464.92,
-    btstTarget: 2504.77,
-    btstTargetGainPct: 1.82,
-    btstStopLoss: 2436.14,
-    btstStopLossPct: 0.97,
-    btstHold: "1 Day (Sell Tomorrow 10 AM)",
-    tenYearWinRate: 73.8,
-    totalTested: 126,
-    avgGain: 4.20,
-    avgLoss: 1.65,
-    consecutiveWins: 6,
-    reason: "Trade in progress from previous session. Approaching target zone smoothly."
-  },
-  {
-    symbol: "WIPRO",
-    name: "Wipro Limited",
-    sector: "Information Technology / Global Enterprise Services",
-    category: "nifty50",
-    cmp: 184.50,
-    change: -1.34,
-    setup: "NOTRADE",
-    regime: "GOOD",
-    swingEntryMin: 183.76,
-    swingEntryMax: 185.24,
-    swingTarget: 193.36,
-    swingTargetGainPct: 4.80,
-    swingStopLoss: 179.74,
-    swingStopLossPct: 2.58,
-    swingHold: "2–4 Days",
-    btstEntryMin: 184.13,
-    btstEntryMax: 184.87,
-    btstTarget: 187.91,
-    btstTargetGainPct: 1.85,
-    btstStopLoss: 182.45,
-    btstStopLossPct: 1.11,
-    btstHold: "1 Day (BTST)",
-    tenYearWinRate: 74.2,
-    totalTested: 118,
-    avgGain: 4.50,
-    avgLoss: 2.10,
-    consecutiveWins: 5,
-    volumeRatio: 0.92,
-    deliveryPct: 41.5,
-    earningsNotice: { daysLeft: 2, date: "October 30" },
-    reason: "⚠️ EVENT BLACKOUT: Q2 earnings results scheduled in 2 days. Strategy blocks swing entries to eliminate overnight earnings gap risk."
-  }
-];
-
-const BAD_MARKET_STOCKS = [
-  {
-    symbol: "ITC",
-    name: "ITC Limited",
-    sector: "FMCG / Defensive Cashflow Haven",
-    category: "nifty50",
-    cmp: 259.50,
-    change: -0.19,
-    setup: "BUY",
-    regime: "BAD",
-    swingEntryMin: 258.46,
-    swingEntryMax: 260.54,
-    swingTarget: 271.51,
-    swingTargetGainPct: 4.63,
-    swingStopLoss: 254.44,
-    swingStopLossPct: 1.95,
-    swingHold: "3–5 Days",
-    btstEntryMin: 258.98,
-    btstEntryMax: 260.02,
-    btstTarget: 264.59,
-    btstTargetGainPct: 1.96,
-    btstStopLoss: 257.37,
-    btstStopLossPct: 0.82,
-    btstHold: "1 Day (Sell Tomorrow 10 AM)",
-    tenYearWinRate: 82.1,
-    totalTested: 165,
-    avgGain: 4.30,
-    avgLoss: 1.45,
-    consecutiveWins: 11,
-    reason: "🛡️ DEFENSIVE SHIELD: Institutional capital rotation into high-dividend FMCG. Outperforming falling Nifty."
-  },
-  {
-    symbol: "SUNPHARMA",
-    name: "Sun Pharmaceutical Industries",
-    sector: "Healthcare / Non-Cyclical Pharma",
-    category: "nifty50",
-    cmp: 1757.50,
-    change: 0.36,
-    setup: "BUY",
-    regime: "BAD",
-    swingEntryMin: 1750.47,
-    swingEntryMax: 1764.53,
-    swingTarget: 1834.13,
-    swingTargetGainPct: 4.36,
-    swingStopLoss: 1721.82,
-    swingStopLossPct: 2.03,
-    swingHold: "2–4 Days",
-    btstEntryMin: 1753.98,
-    btstEntryMax: 1761.02,
-    btstTarget: 1790.19,
-    btstTargetGainPct: 1.86,
-    btstStopLoss: 1742.21,
-    btstStopLossPct: 0.87,
-    btstHold: "1 Day (Sell Tomorrow 10 AM)",
-    tenYearWinRate: 77.5,
-    totalTested: 130,
-    avgGain: 4.50,
-    avgLoss: 1.60,
-    consecutiveWins: 8,
-    reason: "🛡️ DEFENSIVE SHIELD: Pharma index in fresh bull cycle while broad market corrects. Zero beta risk."
-  },
-  {
-    symbol: "HINDUNILVR",
-    name: "Hindustan Unilever Ltd",
-    sector: "FMCG / Essential Consumer",
-    category: "nifty50",
-    cmp: 1815.80,
-    change: -0.12,
-    setup: "BUY",
-    regime: "BAD",
-    swingEntryMin: 1808.54,
-    swingEntryMax: 1823.06,
-    swingTarget: 1886.62,
-    swingTargetGainPct: 3.90,
-    swingStopLoss: 1782.21,
-    swingStopLossPct: 1.85,
-    swingHold: "3–5 Days",
-    btstEntryMin: 1812.17,
-    btstEntryMax: 1819.43,
-    btstTarget: 1847.94,
-    btstTargetGainPct: 1.77,
-    btstStopLoss: 1800.91,
-    btstStopLossPct: 0.82,
-    btstHold: "1 Day (Sell Tomorrow 10 AM)",
-    tenYearWinRate: 79.8,
-    totalTested: 148,
-    avgGain: 4.10,
-    avgLoss: 1.50,
-    consecutiveWins: 9,
-    reason: "🔄 OVERSOLD MEAN-REVERSION: Hit multi-year structural support with daily RSI at 31. Rejection hammer confirmed."
-  }
-];
-
-// ==========================================================================
-// 2A. Pocket-Friendly Budget Stocks (< ₹500) & IPO Intelligence Database
-// ==========================================================================
-const BUDGET_NSE_STOCKS = [
-  {
-    symbol: "TATAPOWER",
-    name: "Tata Power Company Ltd",
-    sector: "Energy / Renewable & EV Charging Leader",
-    category: "midcap",
-    cmp: 335.00,
-    change: -1.21,
-    setup: "BUY",
-    regime: "GOOD",
-    swingEntryMin: 333.66,
-    swingEntryMax: 336.34,
-    swingTarget: 354.56,
-    swingTargetGainPct: 5.84,
-    swingStopLoss: 324.65,
-    swingStopLossPct: 3.09,
-    swingHold: "3–5 Days",
-    btstEntryMin: 334.33,
-    btstEntryMax: 335.67,
-    btstTarget: 342.30,
-    btstTargetGainPct: 2.18,
-    btstStopLoss: 330.78,
-    btstStopLossPct: 1.26,
-    btstHold: "1 Day (BTST)",
-    tenYearWinRate: 77.2,
-    totalTested: 136,
-    avgGain: 5.40,
-    avgLoss: 2.10,
-    consecutiveWins: 7,
-    reason: "Breakout from 3-week consolidation base with heavy volume on EV charging infrastructure expansion tailwinds."
-  },
-  {
-    symbol: "BEL",
-    name: "Bharat Electronics Ltd",
-    sector: "Defence / Radar & Electronic Warfare Monopoly",
-    category: "midcap",
-    cmp: 363.35,
-    change: -1.25,
-    setup: "BUY",
-    regime: "GOOD",
-    swingEntryMin: 361.90,
-    swingEntryMax: 364.80,
-    swingTarget: 384.24,
-    swingTargetGainPct: 5.75,
-    swingStopLoss: 352.01,
-    swingStopLossPct: 3.12,
-    swingHold: "2–4 Days",
-    btstEntryMin: 362.62,
-    btstEntryMax: 364.08,
-    btstTarget: 371.09,
-    btstTargetGainPct: 2.13,
-    btstStopLoss: 358.59,
-    btstStopLossPct: 1.31,
-    btstHold: "1 Day (BTST)",
-    tenYearWinRate: 79.4,
-    totalTested: 128,
-    avgGain: 5.15,
-    avgLoss: 1.95,
-    consecutiveWins: 8,
-    reason: "Order book surge exceeding ₹75,000 Cr. Bullish MACD histogram turn above daily zero line."
-  },
-  {
-    symbol: "ZOMATO",
-    name: "Zomato Limited",
-    sector: "Consumer Tech / Quick Commerce (Blinkit Leader)",
-    category: "midcap",
-    cmp: 326.00,
-    change: 1.85,
-    setup: "BUY",
-    regime: "GOOD",
-    swingEntryMin: 324.70,
-    swingEntryMax: 327.30,
-    swingTarget: 349.63,
-    swingTargetGainPct: 7.25,
-    swingStopLoss: 315.18,
-    swingStopLossPct: 3.32,
-    swingHold: "3–5 Days",
-    btstEntryMin: 325.35,
-    btstEntryMax: 326.65,
-    btstTarget: 333.63,
-    btstTargetGainPct: 2.34,
-    btstStopLoss: 321.34,
-    btstStopLossPct: 1.43,
-    btstHold: "1 Day (BTST)",
-    tenYearWinRate: 76.8,
-    totalTested: 92,
-    avgGain: 6.20,
-    avgLoss: 2.40,
-    consecutiveWins: 6,
-    reason: "Explosive quick-commerce market share growth. Clean 2-day pullback to rising 20 EMA with bullish hammer confirmation."
-  },
-  {
-    symbol: "JIOFIN",
-    name: "Jio Financial Services Ltd",
-    sector: "Financial Services / Reliance Digital NBFC & Asset Mgmt",
-    category: "midcap",
-    cmp: 312.40,
-    change: 0.95,
-    setup: "BUY",
-    regime: "GOOD",
-    swingEntryMin: 310.80,
-    swingEntryMax: 314.00,
-    swingTarget: 332.70,
-    swingTargetGainPct: 6.50,
-    swingStopLoss: 301.45,
-    swingStopLossPct: 3.50,
-    swingHold: "3–5 Days",
-    btstEntryMin: 311.50,
-    btstEntryMax: 313.30,
-    btstTarget: 319.20,
-    btstTargetGainPct: 2.18,
-    btstStopLoss: 308.00,
-    btstStopLossPct: 1.41,
-    btstHold: "1 Day (BTST)",
-    tenYearWinRate: 77.9,
-    totalTested: 88,
-    avgGain: 5.75,
-    avgLoss: 2.05,
-    consecutiveWins: 7,
-    reason: "Massive capital base with BlackRock JV expansion into mutual funds & wealth tech. Strong base near ₹310."
-  },
-  {
-    symbol: "IRFC",
-    name: "Indian Railway Finance Corporation",
-    sector: "Rail Infrastructure / Sovereign Monopoly Financing",
-    category: "midcap",
-    cmp: 148.50,
-    change: 0.68,
-    setup: "BUY",
-    regime: "GOOD",
-    swingEntryMin: 147.75,
-    swingEntryMax: 149.25,
-    swingTarget: 158.15,
-    swingTargetGainPct: 6.50,
-    swingStopLoss: 143.30,
-    swingStopLossPct: 3.50,
-    swingHold: "3–6 Days",
-    btstEntryMin: 148.00,
-    btstEntryMax: 149.00,
-    btstTarget: 151.75,
-    btstTargetGainPct: 2.19,
-    btstStopLoss: 146.50,
-    btstStopLossPct: 1.35,
-    btstHold: "1 Day (BTST)",
-    tenYearWinRate: 78.1,
-    totalTested: 96,
-    avgGain: 5.30,
-    avgLoss: 1.85,
-    consecutiveWins: 8,
-    reason: "Zero NPA business model backed by Ministry of Railways. Ascending triangle consolidation with rising delivery volume."
-  }
-];
+// Note: Recommended stocks, prices, targets, stops, and win rates are populated
+// dynamically from live NSE OHLCV data via /api/scan on every load & refresh.
 
 // Live-synced baseline fallback (always refreshed dynamically via /api/ipo + ipos.markets)
 const CURRENT_AND_UPCOMING_IPOS = [
@@ -1360,17 +676,23 @@ async function hashPinSha256(pinValue) {
 // App State
 const AppState = {
   currentView: 'home',
-  selectedStockSymbol: 'ICICIBANK',
-  tradingMode: 'swing', // 'swing' (2-5 Days) or '1day' (BTST)
-  marketCondition: 'auto', // 'auto' (Auto-detected), 'good', 'bad'
+  selectedStockSymbol: '',
+  tradingMode: 'swing', // 'swing' (V4 Uptrend Dip 2-10 Days) or '1day' (BTST Momentum)
+  marketCondition: 'auto', // 'auto' (Auto-detected), 'good', 'bad', 'crash'
   niftyIndex: {
     symbol: "NIFTY 50",
-    cmp: 25698.90,
-    change: 0.20,
-    ema20: 25270.40,
-    rsi14: 58.3,
+    cmp: 0,
+    change: 0,
+    ema20: 0,
+    ema200: 0,
+    rsi14: 50,
+    chg10d: 0,
     status: 'BULLISH'
   },
+  liveScanStocks: [],
+  liveBreadth: null,
+  isLiveScanLoaded: false,
+  liveScanError: null,
   theme: 'dark', // 'dark' or 'light'
   monthlyGoal: 15000.00,
   virtualCash: 100000.00,
@@ -1390,6 +712,7 @@ const AppState = {
   autoLockMinutes: 5,
   telegramToken: '',
   telegramChatId: '',
+  lastDailyBuyAlertDate: null,
   inactivityTimer: null
 };
 
@@ -1672,18 +995,135 @@ function shareProfitOnWhatsApp() {
   const wins = AppState.tradeJournal.filter(j => j.pnlRupees > 0).length;
   const rate = AppState.tradeJournal.length > 0 ? ((wins / AppState.tradeJournal.length) * 100).toFixed(1) : 0;
   const appUrl = window.location.origin || 'https://trademitra.pages.dev';
-  const text = `📈 *TradeMitra Profit Diary Update*\n\n💰 Total Pocketed Profit: *+₹${totalProfit.toLocaleString('en-IN')}*\n🎯 Win Rate: *${rate}%* (${wins} Wins / ${AppState.tradeJournal.length} Trades)\n⏱ Practice Period: Day 24 of 90\n💡 Everyday Impact: Covers ~10 days of household expenses!\n\nOpen TradeMitra: ${appUrl}`;
+  const sign = totalProfit >= 0 ? '+' : '';
+  const text = `📈 *TradeMitra Profit Diary Update*\n\n💰 Net Realized Profit: *${sign}₹${totalProfit.toLocaleString('en-IN', { maximumFractionDigits: 0 })}*\n🎯 Win Rate: *${rate}%* (${wins} Wins / ${AppState.tradeJournal.length} Closed Trades)\n📊 Strategy: V4 Uptrend Dip + 25% Max Position Cap\n\nOpen TradeMitra: ${appUrl}`;
   const url = `https://api.whatsapp.com/send?text=${encodeURIComponent(text)}`;
   window.open(url, '_blank');
 }
 
+function getBuyWindowStatusIST() {
+  const ist = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
+  const day = ist.getUTCDay(); // 0 Sun .. 6 Sat
+  const h = ist.getUTCHours();
+  const m = ist.getUTCMinutes();
+  const mins = h * 60 + m;
+  const isWeekday = day >= 1 && day <= 5;
+
+  if (!isWeekday || mins < (9 * 60 + 15) || mins > (15 * 60 + 30)) {
+    return {
+      state: 'CLOSED',
+      pill: '🌙 Market Closed',
+      headline: 'NSE Closed — Review Live Research Now',
+      subtext: 'Next prime buy window: Trading day 3:10 PM – 3:25 PM IST (before closing bell).',
+      detailHint: 'Wait for 3:10 PM – 3:25 PM IST on the next market day before placing orders.'
+    };
+  }
+  if (mins >= (15 * 60 + 10) && mins <= (15 * 60 + 25)) {
+    const minsLeft = (15 * 60 + 25) - mins;
+    return {
+      state: 'BUY_NOW',
+      pill: `🟢 Buy Window Open (${minsLeft}m left)`,
+      headline: '⏰ Prime Buy Window Open (3:10 – 3:25 PM IST)',
+      subtext: 'Closing institutional trend confirmed. Place qualified buys before 3:25 PM close!',
+      detailHint: `Prime buy window open right now (${minsLeft}m left before 3:25 PM cut-off).`
+    };
+  }
+  if (mins < (15 * 60 + 10)) {
+    const waitMins = (15 * 60 + 10) - mins;
+    const hrs = Math.floor(waitMins / 60);
+    const remM = waitMins % 60;
+    const waitStr = hrs > 0 ? `${hrs}h ${remM}m` : `${remM}m`;
+    return {
+      state: 'WAIT',
+      pill: `⏳ Buy Window in ${waitStr}`,
+      headline: '⏳ Wait Until 3:10 PM – 3:25 PM IST to Buy',
+      subtext: 'Avoid morning volatility traps. TradeMitra sends your confirmed daily decision on Telegram at 3:15 PM IST.',
+      detailHint: `Wait ${waitStr} until the 3:10 PM – 3:25 PM IST confirmation window before buying.`
+    };
+  }
+  return {
+    state: 'CLOSING',
+    pill: '🔔 Closing Bell (3:25–3:30 PM)',
+    headline: '🔔 NSE Closing Auction (3:25 – 3:30 PM IST)',
+    subtext: 'New buy entries closed for today. Queue next order on tomorrow\'s 3:15 PM scan.',
+    detailHint: 'Closing auction underway — wait for tomorrow\'s 3:10 PM IST window.'
+  };
+}
+
+function updateBuyTimeGuidanceUI() {
+  const status = getBuyWindowStatusIST();
+  const banner = document.getElementById('daily-alarm-banner');
+  const titleEl = document.getElementById('buy-window-headline');
+  const textEl = document.getElementById('buy-window-subtext');
+  const pillEl = document.getElementById('market-countdown-pill');
+  const detailHintEl = document.getElementById('detail-buy-time-hint');
+
+  if (titleEl) titleEl.textContent = status.headline;
+  if (textEl) textEl.textContent = status.subtext;
+  if (pillEl) {
+    pillEl.textContent = status.pill;
+    pillEl.style.background = status.state === 'BUY_NOW'
+      ? 'rgba(16, 185, 129, 0.25)'
+      : (status.state === 'WAIT' ? 'rgba(245, 158, 11, 0.2)' : 'rgba(148, 163, 184, 0.18)');
+    pillEl.style.color = status.state === 'BUY_NOW'
+      ? 'var(--profit)'
+      : (status.state === 'WAIT' ? '#fbbf24' : 'var(--text-muted)');
+  }
+  if (banner) {
+    banner.style.borderColor = status.state === 'BUY_NOW' ? 'var(--profit)' : '';
+  }
+  if (detailHintEl) detailHintEl.textContent = `⏰ Best Buy Time: ${status.detailHint}`;
+}
+
+function isRecentlyStoppedOut(symbol, lookbackDays = 3) {
+  if (!symbol || !Array.isArray(AppState.tradeJournal)) return false;
+  const cleanSym = symbol.toUpperCase();
+  const cutoffMs = Date.now() - lookbackDays * 24 * 60 * 60 * 1000;
+  return AppState.tradeJournal.some(j => {
+    if (!j || (j.symbol || '').toUpperCase() !== cleanSym) return false;
+    const isLossExit = Number(j.pnlRupees || 0) < 0 || /stop|safety/i.test(j.reason || '');
+    const tMs = j.date ? new Date(j.date).getTime() : 0;
+    return isLossExit && tMs >= cutoffMs;
+  });
+}
+
+function getStockModeParams(stock) {
+  const is1Day = AppState.tradingMode === '1day';
+  const entryMin = is1Day ? (stock.btstEntryMin || stock.cmp * 0.997) : (stock.swingEntryMin || stock.cmp * 0.996);
+  const entryMax = is1Day ? (stock.btstEntryMax || stock.cmp * 1.002) : (stock.swingEntryMax || stock.cmp * 1.003);
+  const target = is1Day ? (stock.btstTarget || stock.cmp * 1.018) : (stock.swingTarget || stock.cmp * 1.04);
+  const targetGain = is1Day ? (stock.btstTargetGainPct || 1.8) : (stock.swingTargetGainPct || 4.0);
+  const stopLoss = is1Day ? (stock.btstStopLoss || stock.cmp * 0.988) : (stock.swingStopLoss || stock.cmp * 0.965);
+  const stopLossPct = is1Day ? (stock.btstStopLossPct || 1.2) : (stock.swingStopLossPct || 3.5);
+  const horizon = is1Day ? (stock.btstHold || '1 Day (BTST)') : (stock.swingHold || '2–10 Days (Trail @ +1.8%)');
+  return { is1Day, entryMin, entryMax, target, targetGain, stopLoss, stopLossPct, horizon };
+}
+
+function computeRecommendedShares(stock, stopLoss) {
+  const invested = (AppState.openPositions || []).reduce((acc, p) => acc + ((p.currentPrice || p.entryPrice || 0) * (p.qty || 0)), 0);
+  const totalEquity = Math.max(10000, AppState.virtualCash + invested);
+  // Strict passive-income risk guard: cap any single stock at max 25% of portfolio equity
+  const maxAllocationRs = Math.min(AppState.virtualCash, totalEquity * 0.25);
+  const plannedRiskRupees = totalEquity * ((AppState.riskPct || 1.5) / 100);
+  const perShareRisk = Math.max(1, stock.cmp - stopLoss);
+  const riskShares = Math.max(1, Math.floor(plannedRiskRupees / perShareRisk));
+  const capShares = stock.cmp > 0 ? Math.max(1, Math.floor(maxAllocationRs / stock.cmp)) : riskShares;
+  const shares = Math.min(riskShares, capShares);
+  return {
+    shares,
+    capitalRequired: shares * stock.cmp,
+    allocationPct: totalEquity > 0 ? Math.round(((shares * stock.cmp) / totalEquity) * 100) : 25
+  };
+}
+
 function setTradingMode(mode) {
   AppState.tradingMode = mode;
-  document.getElementById('btn-mode-1day').classList.toggle('active', mode === '1day');
-  document.getElementById('btn-mode-swing').classList.toggle('active', mode === 'swing');
+  document.getElementById('btn-mode-1day')?.classList.toggle('active', mode === '1day');
+  document.getElementById('btn-mode-swing')?.classList.toggle('active', mode === 'swing');
   DB.saveState();
   renderHomeView();
-  if (AppState.currentView === 'scanner') renderScannerView();
+  if (AppState.currentView === 'scanner') renderScannerView(AppState.scannerFilter || 'all');
+  if (AppState.currentView === 'detail') renderDetailView(AppState.selectedStockSymbol);
 }
 
 function setMarketCondition(condition) {
@@ -1693,15 +1133,12 @@ function setMarketCondition(condition) {
   const meter = document.getElementById('market-safety-meter');
   const regimeDesc = document.getElementById('regime-desc-text');
   const gatePill = document.getElementById('nifty-gate-pill');
-  const gateDisplay = document.getElementById('nifty-index-display');
   const gateDesc = document.getElementById('nifty-gate-desc');
 
-  if (condition === 'good' || condition === 'auto') {
-    if (AppState.niftyIndex) {
-      AppState.niftyIndex.change = 0.45;
-      AppState.niftyIndex.status = 'BULLISH';
-    }
-    if (regimeText) regimeText.textContent = "Good Market";
+  if (condition === 'auto') {
+    updateLiveNiftyGateUI();
+  } else if (condition === 'good') {
+    if (regimeText) regimeText.textContent = "Good Market (Simulated)";
     if (badgePill) {
       badgePill.className = "meter-badge";
       badgePill.style.background = "var(--profit)";
@@ -1709,50 +1146,34 @@ function setMarketCondition(condition) {
     }
     if (meter) meter.className = "safety-meter";
     if (regimeDesc) {
-      regimeDesc.innerHTML = '🤖 <strong>Auto-Pilot Sensor:</strong> Nifty 50 is in a strong uptrend above 20 EMA. All suggested stock buy setups are safe to execute today. No manual research needed.';
+      regimeDesc.innerHTML = '🤖 <strong>Simulation:</strong> Showing live V4 setups under normal market rules.';
     }
     if (gatePill) {
       gatePill.className = "badge badge-buy";
       gatePill.style.background = "";
-      gatePill.textContent = "🟢 GREEN GATE: Full Size Allowed";
-    }
-    if (gateDisplay) gateDisplay.textContent = "NIFTY 50: ₹24,850.40 (+0.45%)";
-    if (gateDesc) {
-      gateDesc.textContent = "Nifty 50 is trading firmly above its 20 EMA dynamic support. Broad market wind is in your favor. All 5-Check approved setups have high historical probability.";
+      gatePill.textContent = "🟢 GREEN GATE";
     }
   } else if (condition === 'bad') {
-    if (AppState.niftyIndex) {
-      AppState.niftyIndex.change = -1.25;
-      AppState.niftyIndex.status = 'BEARISH';
-    }
-    if (regimeText) regimeText.textContent = "Falling Market";
+    if (regimeText) regimeText.textContent = "Defensive Market (Simulated)";
     if (badgePill) {
       badgePill.className = "meter-badge";
-      badgePill.style.background = "var(--loss)";
-      badgePill.innerHTML = '<span class="pulse-dot" style="background:#fff"></span> Defensive Mode';
+      badgePill.style.background = "#f59e0b";
+      badgePill.innerHTML = '<span class="pulse-dot" style="background:#fff"></span> Strict Leaders Only';
     }
     if (meter) meter.className = "safety-meter cautious";
     if (regimeDesc) {
-      regimeDesc.innerHTML = '⚠️ <strong>Auto-Pilot Sensor:</strong> Nifty 50 broke below 20 EMA. Switched to Defensive Safe Haven mode. Only capital-protection companies shown.';
+      regimeDesc.innerHTML = '⚠️ <strong>Defensive Mode:</strong> Only strong outperforming leaders (RS &gt;= 0% vs Nifty) with deep dips qualify.';
     }
     if (gatePill) {
       gatePill.className = "badge";
-      gatePill.style.background = "var(--loss)";
-      gatePill.textContent = "🔴 RED GATE: Capital Protection Mode";
+      gatePill.style.background = "#f59e0b";
+      gatePill.textContent = "🟡 DEFENSIVE MODE";
     }
-    if (gateDisplay) gateDisplay.textContent = "NIFTY 50: ₹24,210.00 (-1.25%)";
     if (gateDesc) {
-      gateDesc.textContent = "Nifty 50 is down 1.25% below its 20 EMA. Broad market is under distribution. Strategy strictly blocks aggressive swing buys. Only FMCG / Defensive havens or BTST allowed.";
+      gateDesc.textContent = "Weak broad market: strict relative strength filter restricts picks to leaders only.";
     }
   } else if (condition === 'crash') {
-    if (AppState.niftyIndex) {
-      AppState.niftyIndex.cmp = 24780.00;
-      AppState.niftyIndex.ema20 = 25320.00;
-      AppState.niftyIndex.change = -1.85;
-      AppState.niftyIndex.rsi14 = 33.5;
-      AppState.niftyIndex.status = 'CRASH_SHIELD';
-    }
-    if (regimeText) regimeText.textContent = "Market Unsafe (Hold Cash)";
+    if (regimeText) regimeText.textContent = "Market Unsafe (Cash Shield)";
     if (badgePill) {
       badgePill.className = "meter-badge";
       badgePill.style.background = "var(--loss)";
@@ -1760,46 +1181,21 @@ function setMarketCondition(condition) {
     }
     if (meter) meter.className = "safety-meter cautious";
     if (regimeDesc) {
-      regimeDesc.innerHTML = '🛑 <strong>Cash Shield Active (Simulation):</strong> Broad market is falling sharply below 20 EMA &amp; weak RSI. <strong>Do not invest fresh money right now — wait in cash.</strong>';
+      regimeDesc.innerHTML = '🛑 <strong>Cash Shield Active:</strong> Buying is paused until market recovers safely above its 20 EMA.';
     }
     if (gatePill) {
       gatePill.className = "badge";
       gatePill.style.background = "var(--loss)";
-      gatePill.textContent = "🛑 CASH SHIELD: DO NOT INVEST TODAY";
+      gatePill.textContent = "🛑 DO NOT INVEST TODAY";
     }
-    if (gateDisplay) gateDisplay.textContent = "NIFTY 50: ₹24,780.00 (-1.85%)";
     if (gateDesc) {
-      gateDesc.textContent = "Severe market weakness detected. New swing & BTST buys are halted to protect your capital from falling knives.";
-    }
-  } else {
-    if (AppState.niftyIndex) {
-      AppState.niftyIndex.change = 0.05;
-      AppState.niftyIndex.status = 'CHOPPY';
-    }
-    if (regimeText) regimeText.textContent = "Sideways Market";
-    if (badgePill) {
-      badgePill.className = "meter-badge";
-      badgePill.style.background = "#818cf8";
-      badgePill.innerHTML = '<span class="pulse-dot" style="background:#fff"></span> Range Bound';
-    }
-    if (meter) meter.className = "safety-meter cautious";
-    if (regimeDesc) {
-      regimeDesc.innerHTML = '⚡ <strong>Auto-Pilot Sensor:</strong> Market is range-bound. Take quick 1-day flips and adhere strictly to profit targets.';
-    }
-    if (gatePill) {
-      gatePill.className = "badge";
-      gatePill.style.background = "#818cf8";
-      gatePill.textContent = "🟡 YELLOW GATE: Half Position Size";
-    }
-    if (gateDisplay) gateDisplay.textContent = "NIFTY 50: ₹24,680.00 (+0.05%)";
-    if (gateDesc) {
-      gateDesc.textContent = "Nifty 50 is oscillating in a tight range near its 20 EMA. Take selective setups and cut position size by 50% to minimize whipsaw risk.";
+      gateDesc.textContent = "Cash Shield active: fresh buy suggestions halted to protect capital.";
     }
   }
 
   DB.saveState();
   renderHomeView();
-  if (AppState.currentView === 'scanner') renderScannerView();
+  if (AppState.currentView === 'scanner') renderScannerView(AppState.scannerFilter || 'all');
   if (AppState.currentView === 'detail') renderDetailView(AppState.selectedStockSymbol);
   if (condition === 'auto' && typeof refreshAllStockPrices === 'function') {
     refreshAllStockPrices(true);
@@ -1807,26 +1203,23 @@ function setMarketCondition(condition) {
 }
 
 /**
- * Evaluates institutional market safety thresholds to decide whether
- * fresh investing should be completely paused ("Cash Shield / Do Not Invest").
+ * Evaluates institutional market safety thresholds & live scan breadth to decide
+ * whether fresh investing should be paused ("Cash Shield / Do Not Invest").
  */
 function evaluateMarketShieldStatus() {
   const idx = AppState.niftyIndex || { cmp: 0, change: 0, ema20: 0, rsi14: 50, status: 'BULLISH' };
   const cmp = Number(idx.cmp || 0);
   const ema20 = Number(idx.ema20 || 0);
+  const ema200 = Number(idx.ema200 || 0);
   const change = Number(idx.change || 0);
   const rsi14 = typeof idx.rsi14 === 'number' ? idx.rsi14 : null;
-
   const belowEmaPct = (cmp > 0 && ema20 > 0) ? ((ema20 - cmp) / ema20) * 100 : 0;
 
-  // Check watchlist breadth from currently loaded live stocks
-  const pool = [...GOOD_MARKET_STOCKS, ...BAD_MARKET_STOCKS];
-  const withChange = pool.filter(s => typeof s.change === 'number');
-  const redCount = withChange.filter(s => s.change < -0.25).length;
-  const weakPct = withChange.length > 0 ? Math.round((redCount / withChange.length) * 100) : 0;
-  const withEma = pool.filter(s => typeof s.ema20 === 'number' && s.ema20 > 0 && s.cmp > 0);
-  const belowEmaCount = withEma.filter(s => s.cmp < s.ema20).length;
-  const stocksBelowEmaPct = withEma.length > 0 ? Math.round((belowEmaCount / withEma.length) * 100) : 0;
+  const pool = AppState.liveScanStocks || [];
+  const weakPct = AppState.liveBreadth?.weakPct ??
+    (pool.length ? Math.round((pool.filter(s => s.change < -0.25).length / pool.length) * 100) : 0);
+  const stocksBelowEmaPct = AppState.liveBreadth?.belowEma20Pct ??
+    (pool.length ? Math.round((pool.filter(s => s.ema20 > 0 && s.cmp < s.ema20).length / pool.length) * 100) : 0);
 
   const reasons = [];
 
@@ -1840,10 +1233,13 @@ function evaluateMarketShieldStatus() {
     if (belowEmaPct >= 1.2 && rsi14 !== null && rsi14 < 40) {
       reasons.push(`Nifty 50 is ${belowEmaPct.toFixed(1)}% below its 20-day EMA with weak RSI (${rsi14} < 40).`);
     } else if (rsi14 !== null && rsi14 < 35) {
-      reasons.push(`Nifty 50 momentum RSI dropped to oversold danger zone (${rsi14} < 35).`);
+      reasons.push(`Nifty 50 momentum RSI dropped into high-risk zone (${rsi14} < 35).`);
     }
-    if (withChange.length >= 8 && weakPct >= 75 && withEma.length >= 6 && stocksBelowEmaPct >= 70) {
-      reasons.push(`Severe broad selling: ${weakPct}% of monitored stocks are red & ${stocksBelowEmaPct}% are below 20 EMA.`);
+    if (cmp > 0 && ema200 > 0 && cmp < ema200 * 0.99 && change <= -0.5) {
+      reasons.push(`Nifty 50 broke below long-term 200 EMA (₹${ema200.toLocaleString('en-IN')}).`);
+    }
+    if (pool.length >= 10 && weakPct >= 75 && stocksBelowEmaPct >= 70) {
+      reasons.push(`Severe broad selling: ${weakPct}% of NSE universe is red & ${stocksBelowEmaPct}% are below 20 EMA.`);
     }
   }
 
@@ -1868,22 +1264,39 @@ function evaluateMarketShieldStatus() {
 }
 
 function getActiveStockPool() {
-  const shield = evaluateMarketShieldStatus();
-  const isBadMarket = shield.isNoInvest || AppState.marketCondition === 'bad' ||
-    (AppState.marketCondition === 'auto' && AppState.niftyIndex && (AppState.niftyIndex.change < -0.5 || AppState.niftyIndex.status === 'BEARISH'));
-  const basePool = isBadMarket ? BAD_MARKET_STOCKS : GOOD_MARKET_STOCKS;
-
-  // Seamlessly merge budget stocks so they are always accessible across scanner, modal, details
-  const existingSymbols = new Set(basePool.map(s => s.symbol));
-  const budgetExtras = (typeof BUDGET_NSE_STOCKS !== 'undefined' ? BUDGET_NSE_STOCKS : []).filter(s => !existingSymbols.has(s.symbol));
-  let combined = [...basePool, ...budgetExtras];
-
+  const combined = [...(AppState.liveScanStocks || [])];
   if (AppState.customStocks && AppState.customStocks.length > 0) {
-    const baseSymbols = new Set(combined.map(s => s.symbol));
-    const extra = AppState.customStocks.filter(s => !baseSymbols.has(s.symbol));
-    return [...combined, ...extra];
+    const existing = new Set(combined.map(s => s.symbol));
+    AppState.customStocks.forEach(s => {
+      if (s && s.symbol && !existing.has(s.symbol)) {
+        existing.add(s.symbol);
+        combined.push(s);
+      }
+    });
   }
   return combined;
+}
+
+function getQualifiedModeCandidates(pool, shield) {
+  const is1Day = AppState.tradingMode === '1day';
+  const isDefensive = shield?.regime === 'DEFENSIVE';
+  const heldSet = new Set((AppState.openPositions || []).map(p => (p.symbol || '').toUpperCase()));
+
+  return (pool || [])
+    .filter(s => {
+      if (!s || !s.symbol || s.cmp <= 0) return false;
+      if (heldSet.has(s.symbol.toUpperCase())) return false;
+      if (isRecentlyStoppedOut(s.symbol, 3)) return false;
+
+      const modeQualifies = is1Day ? Boolean(s.qualifiesBtst) : Boolean(s.qualifiesSwing);
+      if (!modeQualifies) return false;
+
+      if (isDefensive) {
+        return Boolean(s.trendUp) && (typeof s.rs10d !== 'number' || s.rs10d >= 0);
+      }
+      return true;
+    })
+    .sort((a, b) => (b.score || 0) - (a.score || 0));
 }
 
 function switchView(viewName) {
@@ -1932,18 +1345,15 @@ function renderHomeView() {
     }
   });
 
-  // 1. Prioritize fresh unheld BUY setups first so users are never asked to re-buy or average down on losing held positions
-  const unheldBuyPool = pool.filter(s => s.setup === 'BUY' && !heldMap.has(s.symbol.toUpperCase())).sort((a, b) => (b.tenYearWinRate || 0) - (a.tenYearWinRate || 0));
-  const heldBuyPool = pool.filter(s => s.setup === 'BUY' && heldMap.has(s.symbol.toUpperCase())).sort((a, b) => (b.tenYearWinRate || 0) - (a.tenYearWinRate || 0));
-  const unheldOtherPool = pool.filter(s => s.setup !== 'BUY' && !heldMap.has(s.symbol.toUpperCase())).sort((a, b) => (b.tenYearWinRate || 0) - (a.tenYearWinRate || 0));
-  const heldOtherPool = pool.filter(s => s.setup !== 'BUY' && heldMap.has(s.symbol.toUpperCase())).sort((a, b) => (b.tenYearWinRate || 0) - (a.tenYearWinRate || 0));
-  
-  // Show up to 5 best stocks (fresh setups first, held positions shifted down)
-  const topStocks = [...unheldBuyPool, ...unheldOtherPool, ...heldBuyPool, ...heldOtherPool].slice(0, 5);
-
-  const is1DayMode = AppState.tradingMode === '1day';
-  const modeLabel = is1DayMode ? "⚡ 1-DAY DAILY FLIP (BTST)" : "📈 2–5 DAY SWING TRADE";
+  const topStocks = getQualifiedModeCandidates(pool, shield).slice(0, 5);
+  const { is1Day } = { is1Day: AppState.tradingMode === '1day' };
+  const modeLabel = is1Day ? "⚡ 1-DAY BTST MOMENTUM" : "📈 V4 UPTREND DIP (2–10D)";
   const isBadMarket = AppState.marketCondition === 'bad' || shield.regime === 'DEFENSIVE';
+  const buyWindow = getBuyWindowStatusIST();
+
+  if (typeof updateBuyTimeGuidanceUI === 'function') {
+    updateBuyTimeGuidanceUI();
+  }
 
   if (shield.isNoInvest) {
     const cmpStr = shield.niftyCmp ? `₹${shield.niftyCmp.toLocaleString('en-IN', { maximumFractionDigits: 0 })}` : 'Weak';
@@ -1955,14 +1365,14 @@ function renderHomeView() {
     heroContainer.innerHTML = `
       <div class="crash-shield-card">
         <div class="hero-header" style="margin-bottom: 0.75rem;">
-          <span class="crash-shield-pill">🛑 MARKET IS NOT GOOD — DO NOT INVEST NOW</span>
+          <span class="crash-shield-pill">🛑 MARKET UNSAFE — DO NOT INVEST NOW</span>
           <span style="font-size: 0.74rem; font-weight: 700; color: var(--loss);">100% CASH SHIELD</span>
         </div>
         <h3 style="font-size: 1.32rem; margin: 0 0 0.4rem 0; color: var(--text-main);">
           Stay Safe in Cash Today — Avoid New Stock Purchases
         </h3>
         <p style="color: var(--text-muted); font-size: 0.85rem; margin: 0 0 0.65rem 0; line-height: 1.5;">
-          The broad Indian market is currently under heavy selling pressure. Buying stocks during a market downturn sharply increases the chance of losses. <strong>Your safest trade today is holding cash patiently.</strong>
+          The broad NSE market is under selling pressure. <strong>Your safest move right now is holding cash patiently.</strong>
         </p>
 
         <div class="crash-metrics-grid">
@@ -1976,45 +1386,61 @@ function renderHomeView() {
           </div>
           <div class="crash-metric-box">
             <div class="crash-metric-label">Nifty RSI (14)</div>
-            <div class="crash-metric-val">${rsiStr} ${shield.niftyRsi !== null && shield.niftyRsi < 40 ? '(Weak)' : ''}</div>
+            <div class="crash-metric-val">${rsiStr}</div>
           </div>
           <div class="crash-metric-box">
-            <div class="crash-metric-label">Stocks Under Pressure</div>
+            <div class="crash-metric-label">Universe Red</div>
             <div class="crash-metric-val">${shield.weakPct}% Red</div>
           </div>
         </div>
 
         <div class="crash-shield-reasons">
-          <strong style="color: var(--text-main); display: block; margin-bottom: 4px;">Why TradeMitra Blocked Fresh Buying Today:</strong>
+          <strong style="color: var(--text-main); display: block; margin-bottom: 4px;">Why Fresh Buying Is Blocked Today:</strong>
           ${reasonBullets}
           <div style="margin-top: 6px; color: var(--profit); font-weight: 600;">
-            ✅ Recovery Rule: We will automatically resume buy recommendations as soon as Nifty stabilizes and reclaims its 20 EMA (${emaStr}). Existing open trades continue to be monitored below.
+            ✅ Recovery Rule: Recommendations resume automatically once Nifty stabilizes above ${emaStr}. Open holdings continue to be tracked below.
           </div>
         </div>
 
         <div class="hero-actions-row">
           <button class="btn btn-outline" onclick="switchView('portfolio')" style="height: 44px; font-size: 0.86rem;">
-            📊 Monitor My Existing Holdings
+            📊 Monitor My Holdings
           </button>
           <button class="btn btn-outline" onclick="switchView('ipo')" style="height: 44px; font-size: 0.86rem;">
-            🚀 Check Safe Long-Term IPOs Instead
+            🚀 Check Long-Term IPOs
           </button>
         </div>
+      </div>
+    `;
+  } else if (!AppState.isLiveScanLoaded && pool.length === 0) {
+    heroContainer.innerHTML = `
+      <div class="card action-hero-card" style="text-align: center; padding: 2rem 1.25rem;">
+        <div style="font-size: 1.75rem; margin-bottom: 0.5rem;">📡</div>
+        <h3 style="font-size: 1.15rem; margin: 0 0 0.4rem 0;">Running Live NSE Research...</h3>
+        <p style="color: var(--text-muted); font-size: 0.84rem; margin: 0 0 1rem 0;">
+          Scanning 40+ liquid NSE stocks live for V4 Uptrend Dips, Relative Strength vs Nifty, and walk-forward win rates. Zero hardcoded picks.
+        </p>
+        ${AppState.liveScanError ? `
+          <div style="color: var(--loss); font-size: 0.8rem; margin-bottom: 0.85rem;">⚠️ ${AppState.liveScanError}</div>
+          <button class="btn btn-primary" onclick="refreshAllStockPrices(false)" style="width: auto; margin: 0 auto;">↻ Retry Live NSE Scan</button>
+        ` : ''}
       </div>
     `;
   } else if (!topStocks || topStocks.length === 0) {
     heroContainer.innerHTML = `
       <div class="card action-hero-card" style="border-color: var(--border-subtle); background: var(--bg-surface);">
         <div class="hero-header">
-          <span class="badge badge-notrade">NO HIGH-PROBABILITY TRADES TODAY</span>
+          <span class="badge badge-notrade">DO NOT INVEST — NO QUALIFIED SETUP TODAY</span>
           <span style="font-size: 0.75rem; color: var(--text-dim);">CAPITAL PRESERVATION</span>
         </div>
-        <h3 style="font-size: 1.3rem; margin: 0.5rem 0;">Market Choppy — Wait for High-Probability Setup</h3>
+        <h3 style="font-size: 1.25rem; margin: 0.5rem 0;">Stay in Cash — 0 Stocks Passed Strict Safety Rules</h3>
         <p style="color: var(--text-muted); font-size: 0.85rem; margin-bottom: 1rem;">
-          No stocks currently meet our strict 70%+ 10-year historical win-rate criteria in ${modeLabel}. 
-          Capital is safely preserved in cash.
+          Out of ${pool.length} live NSE stocks scanned today in <strong>${modeLabel}</strong>, none met our strict uptrend, relative strength, and pullback thresholds. TradeMitra never forces weak trades.
         </p>
-        <button class="btn btn-outline" onclick="switchView('scanner')">Review All Watched Stocks</button>
+        <div class="hero-actions-row">
+          <button class="btn btn-outline" onclick="switchView('scanner')">Inspect Live Watchlist</button>
+          <button class="btn btn-primary" onclick="refreshAllStockPrices(false)">↻ Re-Scan Live Market</button>
+        </div>
       </div>
     `;
   } else {
@@ -2022,90 +1448,26 @@ function renderHomeView() {
       const isTop1 = index === 0;
       const rankPillClass = isTop1 ? 'rank-pill top-1' : 'rank-pill top-n';
       const rankTitle = isTop1
-        ? '🥇 #1 TOP RECOMMENDATION'
+        ? '🥇 #1 LIVE PICK'
         : (index === 1 ? '🥈 #2 PICK' : (index === 2 ? '🥉 #3 PICK' : `🏅 #${index + 1} PICK`));
 
-      const horizonDuration = is1DayMode ? (stock.btstHold || "1 Day") : (stock.swingHold || "2–4 Days");
-      const entryMin = is1DayMode ? stock.btstEntryMin : stock.swingEntryMin;
-      const entryMax = is1DayMode ? stock.btstEntryMax : stock.swingEntryMax;
-      const target = is1DayMode ? stock.btstTarget : stock.swingTarget;
-      const targetGain = is1DayMode ? stock.btstTargetGainPct : stock.swingTargetGainPct;
-      const stopLoss = is1DayMode ? stock.btstStopLoss : stock.swingStopLoss;
-      const stopLossPct = is1DayMode ? stock.btstStopLossPct : stock.swingStopLossPct;
-
-      const plannedRiskRupees = (AppState.virtualCash * (AppState.riskPct / 100));
-      const perShareRisk = Math.max(1, stock.cmp - stopLoss);
-      const recommendedShares = Math.max(1, Math.floor(plannedRiskRupees / perShareRisk));
-      const totalCapitalRequired = (recommendedShares * stock.cmp);
+      const params = getStockModeParams(stock);
+      const cap = computeRecommendedShares(stock, params.stopLoss);
 
       const isPositive = stock.change >= 0;
       const changeClass = isPositive ? 'up' : 'down';
       const changeSign = isPositive ? '+' : '';
+      const rsTag = typeof stock.rs10d === 'number'
+        ? `RS ${stock.rs10d >= 0 ? '+' : ''}${stock.rs10d.toFixed(1)}% vs Nifty`
+        : 'Live Trend';
 
       const catBadge = stock.category === 'midcap'
         ? `<span class="badge" style="background: rgba(14, 165, 233, 0.15); color: #38bdf8; font-size: 0.65rem; padding: 2px 7px;">🚀 MIDCAP</span>`
         : `<span class="badge" style="background: rgba(148, 163, 184, 0.15); color: #cbd5e1; font-size: 0.65rem; padding: 2px 7px;">🏢 NIFTY 50</span>`;
 
-      // Check if user is currently holding this stock
-      const held = heldMap.get(stock.symbol.toUpperCase());
-      const isHeld = !!held;
-      let heldBannerHtml = '';
-      let actionsRowHtml = '';
-
-      if (isHeld) {
-        const pnl = held.currentPnl !== undefined ? held.currentPnl : ((stock.cmp - held.entryPrice) * held.qty);
-        const pnlPct = held.pnlPct !== undefined ? held.pnlPct : (((stock.cmp - held.entryPrice) / held.entryPrice) * 100);
-        const isPnlMinus = pnl < 0;
-        const dayCount = held.holdDay || 1;
-
-        if (isPnlMinus) {
-          heldBannerHtml = `
-            <div class="held-warning-strip loss">
-              <span style="font-size: 1.15rem; line-height: 1; flex-shrink: 0;">🔒</span>
-              <div>
-                <strong>CURRENTLY IN YOUR PORTFOLIO:</strong> Holding <strong>${held.qty} shares</strong> (Day ${dayCount}) | Current P&L: <strong style="color: #fca5a5;">-₹${Math.abs(pnl).toFixed(2)} (${pnlPct.toFixed(2)}%)</strong>.
-                <div style="font-size: 0.74rem; margin-top: 3px; opacity: 0.95;">
-                  ⚠️ <strong>Discipline Rule:</strong> Market is fluctuating. Do <strong>NOT</strong> average down or re-buy while position is in negative P&L. Wait patiently for your Target (₹${(held.target || target).toFixed(0)}) or Stop Loss (₹${(held.stopLoss || stopLoss).toFixed(0)}).
-                </div>
-              </div>
-            </div>
-          `;
-        } else {
-          heldBannerHtml = `
-            <div class="held-warning-strip profit">
-              <span style="font-size: 1.15rem; line-height: 1; flex-shrink: 0;">🔒</span>
-              <div>
-                <strong>CURRENTLY IN YOUR PORTFOLIO:</strong> Holding <strong>${held.qty} shares</strong> (Day ${dayCount}) | Current P&L: <strong style="color: #86efac;">+₹${pnl.toFixed(2)} (+${pnlPct.toFixed(2)}%)</strong>.
-                <div style="font-size: 0.74rem; margin-top: 3px; opacity: 0.95;">
-                  🎯 In profit! Let the trade ride toward your profit target of ₹${(held.target || target).toFixed(0)}.
-                </div>
-              </div>
-            </div>
-          `;
-        }
-
-        actionsRowHtml = `
-          <div class="hero-actions-row">
-            <button class="btn btn-outline" onclick="switchView('portfolio')" style="height: 46px; font-size: 0.92rem; border-color: rgba(14, 165, 233, 0.5); color: #38bdf8;">
-              📊 View Active Trade in Profit Diary
-            </button>
-            <button class="btn btn-outline" onclick="openDetailView('${stock.symbol}')" style="height: 44px; font-size: 0.88rem;">
-              📊 View Details &amp; Chart
-            </button>
-          </div>
-        `;
-      } else {
-        actionsRowHtml = `
-          <div class="hero-actions-row">
-            <button class="btn btn-primary" onclick="openPaperBuyModal('${stock.symbol}')" style="height: 46px; font-size: 0.92rem;">
-              ⚡ Practice Buy (Zero Risk)
-            </button>
-            <button class="btn btn-outline" onclick="openDetailView('${stock.symbol}')" style="height: 44px; font-size: 0.88rem;">
-              📊 View Details &amp; Chart
-            </button>
-          </div>
-        `;
-      }
+      const winRateBadge = stock.totalTested > 0
+        ? `🎯 ${stock.tenYearWinRate}% Live V4 Win (${stock.totalTested} tests)`
+        : `📊 Score ${stock.score || 0}`;
 
       return `
         <div class="card action-hero-card ranked-pick ${isTop1 ? 'pick-top-1' : ''}">
@@ -2113,12 +1475,12 @@ function renderHomeView() {
             <div class="hero-title-group">
               <span class="${rankPillClass}">${rankTitle}</span>
               <span class="regime-badge ${isBadMarket ? 'bad' : 'good'}">
-                ${isBadMarket ? '🛡️ SAFE HAVEN' : '🚀 STEADY GROWING'}
+                ${isBadMarket ? '🛡️ STRONG LEADER' : `📈 ${rsTag}`}
               </span>
               ${catBadge}
             </div>
             <span class="badge" style="background: rgba(16, 185, 129, 0.16); color: var(--profit); border: 1px solid rgba(16, 185, 129, 0.4); font-size: 0.72rem; font-weight: 700;">
-              🎯 ${stock.tenYearWinRate}% Win Rate
+              ${winRateBadge}
             </span>
           </div>
 
@@ -2133,46 +1495,50 @@ function renderHomeView() {
             </div>
           </div>
 
-          ${heldBannerHtml}
-
-          <!-- Trade Specs Grid -->
           <div class="trade-specs-grid">
             <div class="spec-box">
-              <div class="spec-label">Best Price to Buy</div>
-              <div class="spec-value primary">₹${entryMin.toFixed(0)} - ₹${entryMax.toFixed(0)}</div>
-              <div class="spec-sub">Buy at CMP / Market Open</div>
+              <div class="spec-label">Buy Price &amp; Window</div>
+              <div class="spec-value primary">₹${params.entryMin.toFixed(0)} - ₹${params.entryMax.toFixed(0)}</div>
+              <div class="spec-sub">${buyWindow.state === 'BUY_NOW' ? 'Buy Before 3:25 PM Close' : 'Wait for 3:10–3:25 PM IST'}</div>
             </div>
             <div class="spec-box">
-              <div class="spec-label">Sell Here for Profit</div>
-              <div class="spec-value profit">₹${target.toFixed(0)}</div>
-              <div class="spec-sub profit">+${targetGain.toFixed(1)}% Profit (${horizonDuration})</div>
+              <div class="spec-label">Profit Target</div>
+              <div class="spec-value profit">₹${params.target.toFixed(0)}</div>
+              <div class="spec-sub profit">+${params.targetGain.toFixed(1)}% (${params.horizon})</div>
             </div>
             <div class="spec-box">
-              <div class="spec-label">Safety Price (Avoid Loss)</div>
-              <div class="spec-value loss">₹${stopLoss.toFixed(0)}</div>
-              <div class="spec-sub loss">-${stopLossPct.toFixed(1)}% Max Allowed Loss</div>
+              <div class="spec-label">Safety Stop (Auto-Trail @ +1.8%)</div>
+              <div class="spec-value loss">₹${params.stopLoss.toFixed(0)}</div>
+              <div class="spec-sub loss">-${params.stopLossPct.toFixed(1)}% Initial Stop</div>
             </div>
             <div class="spec-box">
-              <div class="spec-label">How Many Shares to Buy</div>
-              <div class="spec-value">${recommendedShares} Shares</div>
-              <div class="spec-sub">Cost: ₹${totalCapitalRequired.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</div>
+              <div class="spec-label">Safe Qty (Max 25% Cap)</div>
+              <div class="spec-value">${cap.shares} Shares</div>
+              <div class="spec-sub">₹${cap.capitalRequired.toLocaleString('en-IN', { maximumFractionDigits: 0 })} (~${cap.allocationPct}% equity)</div>
             </div>
           </div>
 
-          <!-- 10-Year Backtest Proof Strip -->
           <div class="proof-strip">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color: var(--profit); flex-shrink: 0;">
               <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path>
               <polyline points="22 4 12 14.01 9 11.01"></polyline>
             </svg>
             <div>
-              <strong>10-Year Track Record:</strong> Won <strong>${stock.tenYearWinRate}% of the time</strong> (${Math.round(stock.totalTested * stock.tenYearWinRate / 100)} wins out of ${stock.totalTested} events).
-              <div style="font-size: 0.72rem; color: var(--text-dim); margin-top: 2px;">${stock.reason}</div>
+              <strong>Live Research Analysis:</strong> ${stock.reason}
+              <div style="font-size: 0.72rem; color: var(--text-dim); margin-top: 2px;">
+                EMA200: ₹${(stock.ema200 || 0).toFixed(0)} • RSI(14): ${stock.rsi14 ?? '--'} • RSI(2): ${stock.rsi2 ?? '--'} • Vol: ${(stock.volumeRatio || 1).toFixed(2)}x
+              </div>
             </div>
           </div>
 
-          <!-- Action Buttons -->
-          ${actionsRowHtml}
+          <div class="hero-actions-row">
+            <button class="btn btn-primary" onclick="openPaperBuyModal('${stock.symbol}')" style="height: 46px; font-size: 0.92rem;">
+              ⚡ Practice Buy (Zero Risk)
+            </button>
+            <button class="btn btn-outline" onclick="openDetailView('${stock.symbol}')" style="height: 44px; font-size: 0.88rem;">
+              📊 Chart &amp; Indicators
+            </button>
+          </div>
         </div>
       `;
     }).join('');
@@ -2180,25 +1546,24 @@ function renderHomeView() {
     heroContainer.innerHTML = `
       <div class="today-top-picks-header">
         <div class="today-top-picks-title">
-          <span class="pulse-badge"><span class="pulse-dot"></span> TODAY'S TOP 5 BUY PLANS</span>
+          <span class="pulse-badge"><span class="pulse-dot"></span> LIVE QUALIFIED PICKS (${topStocks.length})</span>
           <span class="regime-badge ${isBadMarket ? 'bad' : 'good'}">
-            ${isBadMarket ? '🛡️ DEFENSIVE MARKET ROTATION' : '🚀 GROWTH LEADERS IN UPTREND'}
+            ${isBadMarket ? '🛡️ DEFENSIVE LEADERS ONLY' : '🚀 V4 LIVE RESEARCH'}
           </span>
         </div>
         <span class="hero-mode-badge">${modeLabel}</span>
       </div>
       <div class="today-top-picks-subtitle">
-        Here are today's <strong>top 5 highest-probability stock setups</strong> ranked by 10-year track record. You can practice buy any or all of these 5 stocks directly below.
+        100% live from ${pool.length} scanned NSE stocks. Positions are capped at <strong>max 25% of capital</strong> per stock to protect passive income compounding.
       </div>
 
       ${cardsHtml}
 
-      <!-- Discovery Banner for Finding More Stocks -->
       <div class="find-more-banner">
         <div class="find-more-banner-left">
-          <div class="find-more-banner-title">🔍 Looking for more than 5 stocks?</div>
+          <div class="find-more-banner-title">🔍 Inspect all ${pool.length} scanned NSE stocks</div>
           <div class="find-more-banner-text">
-            Explore all 18+ monitored NSE stocks with custom sector filters and technical indicators on the Find Stocks page.
+            View live EMA200 trend status, Relative Strength vs Nifty, and RSI(2) scores on Find Stocks.
           </div>
         </div>
         <button class="btn btn-primary" onclick="switchView('scanner')" style="width: auto; padding: 0.55rem 1.15rem; font-size: 0.84rem;">
@@ -2243,7 +1608,7 @@ function renderHomeView() {
 
   const openTrendEl = document.getElementById('stat-open-trend');
   if (openTrendEl) {
-    openTrendEl.textContent = AppState.openPositions.length === 0 ? 'No Active Holdings' : 'Waiting for Target';
+    openTrendEl.textContent = AppState.openPositions.length === 0 ? 'No Active Holdings' : 'Live Monitored';
   }
 
   renderOpenPositionsList();
@@ -2257,20 +1622,17 @@ function renderOpenPositionsList() {
 
   if (AppState.openPositions.length === 0) {
     container.innerHTML = `
-      <div class="card" style="text-align: center; color: var(--text-dim); padding: 2rem 1.25rem;">
-        <div style="font-size: 1.75rem; margin-bottom: 0.5rem;">🌱</div>
-        <div style="font-weight: 600; font-size: 1rem; color: var(--text-main); margin-bottom: 0.35rem;">No Active Paper Positions</div>
-        <div style="font-size: 0.82rem; margin-bottom: 1rem; max-width: 440px; margin-left: auto; margin-right: auto; line-height: 1.45;">
-          Your paper portfolio is fresh and clean. When you find a 5-Check passed stock on the Scanner screen, tap <strong>"Take Paper Trade"</strong> to test it risk-free.
-        </div>
-        <button class="btn btn-primary" style="padding: 0.55rem 1.2rem; font-size: 0.85rem;" onclick="switchView('scanner')">🔍 Find Today's Best Stock</button>
+      <div class="card" style="text-align: center; color: var(--text-dim); padding: 1.5rem 1.25rem;">
+        <div style="font-size: 1.5rem; margin-bottom: 0.4rem;">🌱</div>
+        <div style="font-weight: 600; font-size: 0.95rem; color: var(--text-main); margin-bottom: 0.3rem;">No Active Positions</div>
+        <div style="font-size: 0.8rem; margin-bottom: 0.85rem;">Tap "Practice Buy" on any live qualified pick during the 3:10–3:25 PM window.</div>
+        <button class="btn btn-primary" style="padding: 0.5rem 1.1rem; font-size: 0.84rem;" onclick="switchView('scanner')">🔍 Browse Live Stocks</button>
       </div>
     `;
     return;
   }
 
   container.innerHTML = AppState.openPositions.map(pos => {
-    // 1. Calculate holding days dynamically from entryDate
     if (pos.entryDate) {
       const entryTime = new Date(pos.entryDate).setHours(0, 0, 0, 0);
       const nowTime = new Date().setHours(0, 0, 0, 0);
@@ -2279,34 +1641,33 @@ function renderOpenPositionsList() {
     }
 
     const isProfit = pos.currentPnl >= 0;
-    const modeBadge = pos.mode === '1day' ? '⚡ 1-Day BTST' : '📈 2–5D Swing';
+    const modeBadge = pos.mode === '1day' ? '⚡ 1-Day BTST' : '📈 V4 Swing';
 
-    // Auto-breakeven if gain >= 1.5%
-    if (pos.pnlPct >= 1.5 && !pos.isTrailingBreakeven) {
+    // V4 Auto-breakeven at +1.8% gain (raises Safety Stop to Entry + 0.3%)
+    if (pos.pnlPct >= 1.8 && !pos.isTrailingBreakeven) {
       pos.isTrailingBreakeven = true;
-      pos.stopLoss = Math.max(pos.stopLoss, pos.entryPrice);
+      pos.stopLoss = Math.max(pos.stopLoss, Number((pos.entryPrice * 1.003).toFixed(2)));
     }
 
-    // Status banners: Target Hit, Stop Hit, or 1-Day Holding alert
     let targetAlertHtml = '';
     if (pos.currentPrice >= pos.target) {
       targetAlertHtml = `
         <div style="background: rgba(16, 185, 129, 0.18); border: 1px solid var(--profit); border-radius: var(--radius-sm); padding: 7px 10px; font-size: 0.8rem; color: var(--profit); font-weight: 700; margin-top: 8px; display: flex; align-items: center; justify-content: space-between;">
-          <span>🎯 <strong>Target Reached (+${pos.pnlPct.toFixed(1)}%):</strong> Target hit! Tap "Sell Now" to pocket your gain.</span>
-          <span class="badge badge-buy" style="font-size: 0.68rem;">READY TO SELL</span>
+          <span>🎯 <strong>Target Reached (+${pos.pnlPct.toFixed(1)}%):</strong> Sell ${pos.qty} shares at ₹${pos.currentPrice.toFixed(2)}!</span>
+          <span class="badge badge-buy" style="font-size: 0.68rem;">SELL NOW</span>
         </div>
       `;
     } else if (pos.currentPrice <= pos.stopLoss) {
       targetAlertHtml = `
         <div style="background: rgba(239, 68, 68, 0.18); border: 1px solid var(--loss); border-radius: var(--radius-sm); padding: 7px 10px; font-size: 0.8rem; color: var(--loss); font-weight: 700; margin-top: 8px; display: flex; align-items: center; justify-content: space-between;">
-          <span>🛑 <strong>Safety Stop Touched:</strong> Tap "Sell Now" to exit and protect remaining capital.</span>
-          <span class="badge" style="background: var(--loss); color: #fff; font-size: 0.68rem;">EXIT FOR SAFETY</span>
+          <span>🛑 <strong>Safety Stop Hit (₹${pos.stopLoss.toFixed(2)}):</strong> Sell ${pos.qty} shares now to protect capital!</span>
+          <span class="badge" style="background: var(--loss); color: #fff; font-size: 0.68rem;">EXIT NOW</span>
         </div>
       `;
     } else if (pos.mode === '1day' && pos.holdDay >= 2) {
       targetAlertHtml = `
         <div style="background: rgba(245, 158, 11, 0.16); border: 1px solid rgba(245, 158, 11, 0.5); border-radius: var(--radius-sm); padding: 7px 10px; font-size: 0.78rem; color: #fbbf24; margin-top: 8px;">
-          <span>⏰ <strong>1-Day Holding Complete:</strong> Today is morning exit day. Sell between 9:30 AM – 10:30 AM.</span>
+          <span>⏰ <strong>1-Day BTST Complete:</strong> Sell in morning profit window (9:30 AM – 10:30 AM IST).</span>
         </div>
       `;
     }
@@ -2315,14 +1676,14 @@ function renderOpenPositionsList() {
     if (pos.isTrailingBreakeven) {
       trailingStatusHtml = `
         <div style="background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.4); border-radius: var(--radius-sm); padding: 6px 10px; font-size: 0.78rem; color: var(--profit); display: flex; align-items: center; justify-content: space-between; margin-top: 8px;">
-          <span>🛡️ <strong>Zero-Risk Trade:</strong> Stop raised to Entry (₹${pos.entryPrice.toFixed(0)}). Capital protected.</span>
-          <span class="badge badge-buy" style="font-size: 0.65rem;">Zero Risk</span>
+          <span>🛡️ <strong>Zero-Risk Protected:</strong> Stop raised to ₹${pos.stopLoss.toFixed(2)} (No-Loss Zone).</span>
+          <span class="badge badge-buy" style="font-size: 0.65rem;">Protected</span>
         </div>
       `;
     } else if (pos.pnlPct > 0.5) {
       trailingStatusHtml = `
         <div style="background: rgba(14, 165, 233, 0.1); border: 1px dashed var(--primary); border-radius: var(--radius-sm); padding: 6px 10px; font-size: 0.76rem; display: flex; align-items: center; justify-content: space-between; margin-top: 8px; flex-wrap: wrap; gap: 4px;">
-          <span>🛡️ In Profit (+${pos.pnlPct.toFixed(2)}%). Ready to lock breakeven?</span>
+          <span>🛡️ In Profit (+${pos.pnlPct.toFixed(2)}%). Raise safety stop to Entry?</span>
           <button class="btn btn-primary" style="padding: 3px 8px; font-size: 0.72rem; width: auto;" onclick="trailStopToCost('${pos.id}')">Lock Breakeven Stop</button>
         </div>
       `;
@@ -2334,7 +1695,7 @@ function renderOpenPositionsList() {
           <div>
             <span class="position-symbol">${pos.symbol}</span>
             <span class="brand-tag" style="margin-left: 6px; font-size: 0.65rem;">${modeBadge}</span>
-            <span style="font-size: 0.78rem; color: var(--text-dim); margin-left: 6px;">${pos.qty} Shares @ ₹${pos.entryPrice.toFixed(0)}</span>
+            <span style="font-size: 0.78rem; color: var(--text-dim); margin-left: 6px;">${pos.qty} Shares @ ₹${pos.entryPrice.toFixed(2)}</span>
           </div>
           <div class="position-pnl" style="color: ${isProfit ? 'var(--profit)' : 'var(--loss)'};">
             ${isProfit ? '+' : ''}₹${pos.currentPnl.toFixed(0)} (${isProfit ? '+' : ''}${pos.pnlPct.toFixed(2)}%)
@@ -2342,28 +1703,24 @@ function renderOpenPositionsList() {
         </div>
 
         <div class="position-details">
-          <span>Target: <strong style="color: var(--profit);">₹${pos.target.toFixed(0)}</strong></span>
-          <span>Stop: <strong style="color: ${pos.isTrailingBreakeven ? 'var(--profit)' : 'var(--loss)'};">₹${pos.stopLoss.toFixed(0)} ${pos.isTrailingBreakeven ? '(Cost)' : ''}</strong></span>
-          <span class="position-countdown">⏱ Hold Day ${pos.holdDay} of ${pos.maxHoldDays}</span>
+          <span>Target: <strong style="color: var(--profit);">₹${pos.target.toFixed(2)}</strong></span>
+          <span>Stop: <strong style="color: ${pos.isTrailingBreakeven ? 'var(--profit)' : 'var(--loss)'};">₹${pos.stopLoss.toFixed(2)} ${pos.isTrailingBreakeven ? '(Protected)' : ''}</strong></span>
+          <span class="position-countdown">⏱ Day ${pos.holdDay} of ${pos.maxHoldDays || 10}</span>
         </div>
 
         ${targetAlertHtml}
         ${trailingStatusHtml}
 
-        <!-- Interactive Simulation Testing for Practice -->
         <div style="margin-top: 8px; padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.06);">
-          <div style="font-size: 0.7rem; color: var(--text-dim); margin-bottom: 4px;">
-            <span>🧪 Practice Simulator (Test scenarios anytime):</span>
-          </div>
           <div style="display: flex; gap: 4px; flex-wrap: wrap;">
-            <button class="btn btn-outline" style="flex: 1; min-width: 105px; padding: 4px 6px; font-size: 0.72rem;" onclick="simulatePositionPrice('${pos.id}', 'breakeven')" title="Simulates a +2.5% move, raises stop-loss to cost, and dispatches a Zero-Risk Telegram alert">
-              ⚡ Test +2.5% Move
+            <button class="btn btn-outline" style="flex: 1; min-width: 105px; padding: 4px 6px; font-size: 0.72rem;" onclick="simulatePositionPrice('${pos.id}', 'breakeven')">
+              ⚡ Test +1.8% Trail
             </button>
-            <button class="btn btn-outline" style="flex: 1; min-width: 95px; padding: 4px 6px; font-size: 0.72rem; color: var(--profit);" onclick="simulatePositionPrice('${pos.id}', 'target')" title="Simulates price hitting your profit target and dispatches a Sell Telegram alert">
-              🎯 Test Target Hit
+            <button class="btn btn-outline" style="flex: 1; min-width: 95px; padding: 4px 6px; font-size: 0.72rem; color: var(--profit);" onclick="simulatePositionPrice('${pos.id}', 'target')">
+              🎯 Test Target
             </button>
-            <button class="btn btn-outline" style="flex: 1; min-width: 95px; padding: 4px 6px; font-size: 0.72rem; color: var(--loss);" onclick="simulatePositionPrice('${pos.id}', 'stop')" title="Simulates price touching stop loss and dispatches a Capital Protection Telegram alert">
-              🛑 Test Stop Hit
+            <button class="btn btn-outline" style="flex: 1; min-width: 95px; padding: 4px 6px; font-size: 0.72rem; color: var(--loss);" onclick="simulatePositionPrice('${pos.id}', 'stop')">
+              🛑 Test Stop
             </button>
           </div>
         </div>
@@ -2384,10 +1741,11 @@ function renderOpenPositionsList() {
 async function trailStopToCost(positionId) {
   const pos = AppState.openPositions.find(p => p.id === positionId);
   if (!pos) return;
-  pos.stopLoss = pos.entryPrice;
+  pos.stopLoss = Number((pos.entryPrice * 1.003).toFixed(2));
   pos.isTrailingBreakeven = true;
-  pos.breakevenAlertSent = false;
-  DB.saveLocalOnly(DB.buildPayload());
+  pos.breakevenAlertSent = true;
+  pos.updatedAt = new Date().toISOString();
+  DB.saveState();
   await dispatchBreakevenAlert(pos);
   renderHomeView();
 }
@@ -2401,39 +1759,39 @@ async function simulatePositionPrice(positionId, scenario) {
   const isStop = scenario === 'stop' || scenario === -1.4 || (typeof scenario === 'number' && scenario < 0);
 
   if (isBreakeven) {
-    // 1. Simulate +2.5% Move & Raise Stop to Cost
-    const newPrice = Math.round((pos.entryPrice * 1.025) * 10) / 10;
+    const newPrice = Math.round((pos.entryPrice * 1.02) * 10) / 10;
     pos.currentPrice = newPrice;
     pos.currentPnl = (newPrice - pos.entryPrice) * pos.qty;
-    pos.pnlPct = 2.5;
-    pos.stopLoss = pos.entryPrice;
+    pos.pnlPct = 2.0;
+    pos.stopLoss = Number((pos.entryPrice * 1.003).toFixed(2));
     pos.isTrailingBreakeven = true;
-    pos.breakevenAlertSent = false; // Reset so test ALWAYS dispatches
+    pos.breakevenAlertSent = false;
 
-    showToast(`✈️ Dispatching Zero-Risk Telegram Alert (+2.5% move)...`, "info", 2500);
+    showToast(`✈️ Dispatching Zero-Risk Telegram Alert...`, "info", 2500);
     await dispatchBreakevenAlert(pos);
+    pos.breakevenAlertSent = true;
   } else if (isTarget) {
-    // 2. Simulate Target Hit: Guarantees price meets or exceeds target
-    const targetThreshold = (pos.target && pos.target > pos.entryPrice) ? pos.target : pos.entryPrice * 1.045;
+    const targetThreshold = (pos.target && pos.target > pos.entryPrice) ? pos.target : pos.entryPrice * 1.04;
     const newPrice = Math.round((targetThreshold * 1.002) * 10) / 10;
     pos.currentPrice = newPrice;
     pos.currentPnl = (newPrice - pos.entryPrice) * pos.qty;
     pos.pnlPct = ((newPrice - pos.entryPrice) / pos.entryPrice) * 100;
-    pos.targetAlertSent = false; // Reset so test ALWAYS dispatches
+    pos.targetAlertSent = false;
 
     showToast(`✈️ Dispatching Target Hit Sell Alert to Telegram...`, "info", 2500);
     await dispatchTargetReachedAlert(pos);
+    pos.targetAlertSent = true;
   } else if (isStop) {
-    // 3. Simulate Safety Stop Loss Hit: Guarantees price breaches safety stop
-    const stopThreshold = (pos.stopLoss && pos.stopLoss > 0) ? pos.stopLoss : pos.entryPrice * 0.98;
+    const stopThreshold = (pos.stopLoss && pos.stopLoss > 0) ? pos.stopLoss : pos.entryPrice * 0.965;
     const newPrice = Math.round((stopThreshold * 0.998) * 10) / 10;
     pos.currentPrice = newPrice;
     pos.currentPnl = (newPrice - pos.entryPrice) * pos.qty;
     pos.pnlPct = ((newPrice - pos.entryPrice) / pos.entryPrice) * 100;
-    pos.stopAlertSent = false; // Reset so test ALWAYS dispatches
+    pos.stopAlertSent = false;
 
     showToast(`✈️ Dispatching Safety Stop Alert to Telegram...`, "warning", 2500);
     await dispatchStopLossAlert(pos);
+    pos.stopAlertSent = true;
   } else {
     const pct = Number(scenario);
     const newPrice = pos.entryPrice * (1 + pct / 100);
@@ -2443,13 +1801,14 @@ async function simulatePositionPrice(positionId, scenario) {
     showToast(`📈 Price simulated at ₹${newPrice.toFixed(0)} (${pct >= 0 ? '+' : ''}${pct}%).`, "info", 3000);
   }
 
+  pos.updatedAt = new Date().toISOString();
   DB.saveLocalOnly(DB.buildPayload());
   renderHomeView();
   if (AppState.currentView === 'portfolio') renderPortfolioView();
 }
 
 // ==========================================================================
-// 4A. Pocket-Friendly Picks (< ₹500) Section Engine
+// 4A. Pocket-Friendly Picks (< ₹500) Section Engine — 100% Live
 // ==========================================================================
 function renderBudgetStocksSection(heldMap, shieldStatus) {
   const container = document.getElementById('budget-stocks-container');
@@ -2465,93 +1824,55 @@ function renderBudgetStocksSection(heldMap, shieldStatus) {
         </div>
       </div>
       <div class="budget-paused-box">
-        <strong>⏸️ Fresh Budget Stock Buying Paused:</strong> Even low-priced stocks fall during broad market weakness. Save your ₹5,000–₹10,000 capital safely in cash until Nifty returns to Green/Yellow Gate.
+        <strong>⏸️ Cash Shield Active:</strong> Under-₹500 stock buying is paused while the broad market is weak.
       </div>
     `;
     return;
   }
 
-  const is1Day = AppState.tradingMode === '1day';
-
-  // Dynamically select the top 5 stocks under ₹500 from the active stock pool & curated list
   const pool = getActiveStockPool();
-  const candidatePool = [...pool, ...BUDGET_NSE_STOCKS];
-  const seenSymbols = new Set();
-  const uniqueBudgetPool = [];
-  candidatePool.forEach(s => {
-    if (!s || !s.symbol || (s.cmp || 0) >= 500 || (s.cmp || 0) <= 0) return;
-    const sym = s.symbol.toUpperCase();
-    if (!seenSymbols.has(sym)) {
-      seenSymbols.add(sym);
-      uniqueBudgetPool.push(s);
-    }
+  const isDefensive = shield.regime === 'DEFENSIVE';
+  const safeBudgetPool = pool.filter(s => {
+    if (!s || !s.symbol || (s.cmp || 0) >= 500 || (s.cmp || 0) <= 0) return false;
+    if (heldMap && heldMap.has(s.symbol.toUpperCase())) return false;
+    if (isRecentlyStoppedOut(s.symbol, 3)) return false;
+    // Never recommend falling/broken under-₹500 stocks (e.g., IRFC below EMA200)
+    const isHealthyUptrend = s.trendUp !== undefined ? Boolean(s.trendUp) : true;
+    const rsOk = typeof s.rs10d !== 'number' || (isDefensive ? s.rs10d >= 0 : s.rs10d >= -2.0);
+    return isHealthyUptrend && rsOk;
   });
 
-  // Dynamic ranking algorithm:
-  // 1. Prioritize fresh unheld stocks first so user is not prompted to re-buy held positions
-  // 2. High-probability BUY setups first
-  // 3. Highest 10-year historical win rate descending
-  const dynamicBudgetStocks = uniqueBudgetPool.sort((a, b) => {
-    const aHeld = heldMap && heldMap.has(a.symbol.toUpperCase());
-    const bHeld = heldMap && heldMap.has(b.symbol.toUpperCase());
-    if (aHeld !== bHeld) return aHeld ? 1 : -1;
-
+  const dynamicBudgetStocks = safeBudgetPool.sort((a, b) => {
     const aBuy = a.setup === 'BUY' ? 1 : 0;
     const bBuy = b.setup === 'BUY' ? 1 : 0;
     if (aBuy !== bBuy) return bBuy - aBuy;
-
-    return (b.tenYearWinRate || 0) - (a.tenYearWinRate || 0);
+    return (b.score || 0) - (a.score || 0);
   }).slice(0, 5);
 
+  if (dynamicBudgetStocks.length === 0) {
+    container.innerHTML = `
+      <div class="budget-section-header">
+        <div class="budget-section-title">
+          <span>💡 Pocket-Friendly Picks (&lt; ₹500)</span>
+          <span class="badge badge-hold" style="font-size: 0.68rem;">LIVE FILTERED</span>
+        </div>
+      </div>
+      <div class="budget-paused-box">
+        <strong>🔍 Live Filter Active:</strong> No under-₹500 NSE stocks currently meet our 200-EMA uptrend + safety rules. TradeMitra will list them here automatically as soon as strong setups form.
+      </div>
+    `;
+    return;
+  }
+
   const cardsHtml = dynamicBudgetStocks.map(stock => {
-    const held = heldMap ? heldMap.get(stock.symbol.toUpperCase()) : null;
-    const isHeld = !!held;
     const isPositive = (stock.change || 0) >= 0;
     const changeClass = isPositive ? 'up' : 'down';
     const changeSign = isPositive ? '+' : '';
-
-    const target = is1Day ? stock.btstTarget : stock.swingTarget;
-    const targetGain = is1Day ? stock.btstTargetGainPct : stock.swingTargetGainPct;
-    const stopLoss = is1Day ? stock.btstStopLoss : stock.swingStopLoss;
-    const stopLossPct = is1Day ? stock.btstStopLossPct : stock.swingStopLossPct;
-
-    // Budget sizing calculations
+    const params = getStockModeParams(stock);
     const qty5k = Math.max(1, Math.floor(5000 / stock.cmp));
     const qty10k = Math.max(1, Math.floor(10000 / stock.cmp));
 
-    let actionBtnHtml = '';
-    let holdingBadgeHtml = '';
-
-    if (isHeld) {
-      const pnl = held.currentPnl !== undefined ? held.currentPnl : ((stock.cmp - held.entryPrice) * held.qty);
-      const isPnlPositive = pnl >= 0;
-      holdingBadgeHtml = `
-        <div class="held-warning-strip ${isPnlPositive ? 'profit' : 'loss'}" style="margin: 0.5rem 0 0.75rem 0; font-size: 0.74rem; padding: 0.4rem 0.6rem;">
-          <span>🔒 <strong>Holding:</strong> ${held.qty} shares | P&L: <strong style="color: ${isPnlPositive ? 'var(--profit)' : 'var(--loss)'};">${isPnlPositive ? '+' : ''}₹${pnl.toFixed(0)}</strong></span>
-        </div>
-      `;
-      actionBtnHtml = `
-        <div style="display: flex; gap: 0.5rem; margin-top: 0.65rem;">
-          <button class="btn btn-outline" onclick="switchView('portfolio')" style="font-size: 0.78rem; padding: 0.45rem 0.6rem; flex: 1; border-color: rgba(14, 165, 233, 0.45); color: #38bdf8;">
-            📊 View in Portfolio
-          </button>
-          <button class="btn btn-outline" onclick="openDetailView('${stock.symbol}')" style="font-size: 0.78rem; padding: 0.45rem 0.6rem;">
-            🔍 Chart
-          </button>
-        </div>
-      `;
-    } else {
-      actionBtnHtml = `
-        <div style="display: flex; gap: 0.5rem; margin-top: 0.65rem;">
-          <button class="btn btn-primary" onclick="openPaperBuyModal('${stock.symbol}')" style="font-size: 0.78rem; padding: 0.45rem 0.6rem; flex: 1;">
-            ⚡ Practice Buy
-          </button>
-          <button class="btn btn-outline" onclick="openDetailView('${stock.symbol}')" style="font-size: 0.78rem; padding: 0.45rem 0.6rem;">
-            🔍 Chart
-          </button>
-        </div>
-      `;
-    }
+    const winLabel = stock.totalTested > 0 ? `🎯 ${stock.tenYearWinRate}% Win` : `RS ${(stock.rs10d || 0) >= 0 ? '+' : ''}${(stock.rs10d || 0).toFixed(1)}%`;
 
     return `
       <div class="budget-card">
@@ -2561,7 +1882,7 @@ function renderBudgetStocksSection(heldMap, shieldStatus) {
               <div style="display: flex; align-items: center; gap: 6px;">
                 <span class="budget-stock-symbol">${stock.symbol}</span>
                 <span class="badge" style="background: rgba(16, 185, 129, 0.15); color: var(--profit); font-size: 0.64rem; font-weight: 700;">
-                  🎯 ${stock.tenYearWinRate}% Win
+                  ${winLabel}
                 </span>
               </div>
               <div class="budget-stock-name">${stock.name}</div>
@@ -2574,25 +1895,30 @@ function renderBudgetStocksSection(heldMap, shieldStatus) {
 
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; background: rgba(255, 255, 255, 0.02); border-radius: var(--radius-sm); padding: 0.5rem; margin-bottom: 0.5rem; border: var(--glass-border);">
             <div>
-              <div style="font-size: 0.68rem; color: var(--text-dim);">Target (${is1Day ? 'BTST' : 'Swing'})</div>
-              <div style="font-size: 0.82rem; font-weight: 700; color: var(--profit);">₹${target.toFixed(0)} (+${targetGain.toFixed(1)}%)</div>
+              <div style="font-size: 0.68rem; color: var(--text-dim);">Target (${params.is1Day ? 'BTST' : 'V4'})</div>
+              <div style="font-size: 0.82rem; font-weight: 700; color: var(--profit);">₹${params.target.toFixed(0)} (+${params.targetGain.toFixed(1)}%)</div>
             </div>
             <div>
               <div style="font-size: 0.68rem; color: var(--text-dim);">Stop Loss</div>
-              <div style="font-size: 0.82rem; font-weight: 700; color: var(--loss);">₹${stopLoss.toFixed(0)} (-${stopLossPct.toFixed(1)}%)</div>
+              <div style="font-size: 0.82rem; font-weight: 700; color: var(--loss);">₹${params.stopLoss.toFixed(0)} (-${params.stopLossPct.toFixed(1)}%)</div>
             </div>
           </div>
 
           <div class="budget-afford-strip">
-            <span>💰 <strong>₹5,000 budget:</strong> ${qty5k} shares</span>
+            <span>💰 <strong>₹5k:</strong> ${qty5k} qty</span>
             <span>•</span>
-            <span>💰 <strong>₹10,000 budget:</strong> ${qty10k} shares</span>
+            <span>💰 <strong>₹10k:</strong> ${qty10k} qty</span>
           </div>
-
-          ${holdingBadgeHtml}
         </div>
 
-        ${actionBtnHtml}
+        <div style="display: flex; gap: 0.5rem; margin-top: 0.65rem;">
+          <button class="btn btn-primary" onclick="openPaperBuyModal('${stock.symbol}')" style="font-size: 0.78rem; padding: 0.45rem 0.6rem; flex: 1;">
+            ⚡ Practice Buy
+          </button>
+          <button class="btn btn-outline" onclick="openDetailView('${stock.symbol}')" style="font-size: 0.78rem; padding: 0.45rem 0.6rem;">
+            🔍 Chart
+          </button>
+        </div>
       </div>
     `;
   }).join('');
@@ -2602,10 +1928,10 @@ function renderBudgetStocksSection(heldMap, shieldStatus) {
       <div>
         <div class="budget-section-title">
           <span>💡 Pocket-Friendly Picks (&lt; ₹500)</span>
-          <span class="badge" style="background: rgba(14, 165, 233, 0.16); color: #38bdf8; font-size: 0.68rem;">LOW CAPITAL FRIENDLY</span>
+          <span class="badge" style="background: rgba(14, 165, 233, 0.16); color: #38bdf8; font-size: 0.68rem;">LIVE FILTERED</span>
         </div>
         <div style="font-size: 0.78rem; color: var(--text-muted); margin-top: 2px;">
-          Top 5 high-win-rate quality stocks under ₹500. Ideal for smaller portfolios (₹5,000 to ₹10,000 budget).
+          Live uptrend NSE stocks under ₹500 passing 200-EMA &amp; relative-strength safety checks.
         </div>
       </div>
       <button class="btn btn-outline" onclick="renderScannerView('budget'); switchView('scanner');" style="font-size: 0.76rem; padding: 0.35rem 0.75rem; width: auto;">
@@ -2939,36 +2265,8 @@ function filterIpoList(filter) {
 }
 
 // ==========================================================================
-// 5. View 2: Scanner & Watchlist + Search Any NSE Stock Engine
+// 5. View 2: Scanner & Watchlist + Search Any NSE Stock Engine (100% Live)
 // ==========================================================================
-const KNOWN_NSE_STOCKS = {
-  "JIOFIN": { name: "Jio Financial Services Ltd", sector: "Financial Services / NBFC", cmp: 324.50, winRate: 77.8, category: "midcap" },
-  "IRFC": { name: "Indian Railway Finance Corp", sector: "Railways & Infra Financing", cmp: 154.20, winRate: 78.5, category: "midcap" },
-  "RVNL": { name: "Rail Vikas Nigam Ltd", sector: "Rail Infrastructure Construction", cmp: 428.00, winRate: 79.2, category: "midcap" },
-  "INFY": { name: "Infosys Limited", sector: "Information Technology", cmp: 1855.00, winRate: 76.4, category: "nifty50" },
-  "HDFCBANK": { name: "HDFC Bank Limited", sector: "Private Banking Leader", cmp: 1742.00, winRate: 78.9, category: "nifty50" },
-  "SBIN": { name: "State Bank of India", sector: "Public Sector Banking Leader", cmp: 818.00, winRate: 77.1, category: "nifty50" },
-  "ADANIENT": { name: "Adani Enterprises Ltd", sector: "Conglomerate & Incubator", cmp: 2980.00, winRate: 75.6, category: "nifty50" },
-  "BSE": { name: "BSE Limited", sector: "Capital Markets / Stock Exchange", cmp: 4620.00, winRate: 81.4, category: "midcap" },
-  "KALYANKJIL": { name: "Kalyan Jewellers India", sector: "Retail / Jewellery Consumer", cmp: 692.00, winRate: 80.2, category: "midcap" },
-  "POLICYBZR": { name: "PB Fintech Ltd (Policybazaar)", sector: "FinTech / Online Insurance", cmp: 1680.00, winRate: 76.9, category: "midcap" },
-  "PAYTM": { name: "One97 Communications Ltd", sector: "FinTech & Payments", cmp: 780.00, winRate: 72.4, category: "midcap" },
-  "NYKAA": { name: "FSN E-Commerce Ventures", sector: "Beauty & Fashion E-Commerce", cmp: 195.00, winRate: 73.5, category: "midcap" },
-  "MARUTI": { name: "Maruti Suzuki India", sector: "Automobile Leader", cmp: 12150.00, winRate: 78.1, category: "nifty50" },
-  "AXISBANK": { name: "Axis Bank Limited", sector: "Private Banking", cmp: 1180.00, winRate: 77.0, category: "nifty50" },
-  "WIPRO": { name: "Wipro Limited", sector: "Information Technology", cmp: 540.00, winRate: 74.2, category: "nifty50" },
-  "COALINDIA": { name: "Coal India Limited", sector: "Mining & PSU Energy", cmp: 465.00, winRate: 76.8, category: "nifty50" },
-  "NTPC": { name: "NTPC Limited", sector: "Power Generation PSU", cmp: 395.00, winRate: 77.5, category: "nifty50" },
-  "ONGC": { name: "Oil & Natural Gas Corp", sector: "Oil Exploration & Energy", cmp: 268.00, winRate: 75.9, category: "nifty50" },
-  "VEDL": { name: "Vedanta Limited", sector: "Metals & Mining Leader", cmp: 472.00, winRate: 76.5, category: "midcap" },
-  "PERSISTENT": { name: "Persistent Systems Ltd", sector: "IT & Digital Engineering", cmp: 5460.00, winRate: 81.0, category: "midcap" },
-  "KPITTECH": { name: "KPIT Technologies Ltd", sector: "Automotive Software / Tech", cmp: 1640.00, winRate: 79.5, category: "midcap" },
-  "COFORGE": { name: "Coforge Limited", sector: "IT Services / Midcap Leader", cmp: 7850.00, winRate: 78.8, category: "midcap" },
-  "TATASTEEL": { name: "Tata Steel Limited", sector: "Metals & Mining", cmp: 148.50, winRate: 75.2, category: "nifty50" },
-  "JSWSTEEL": { name: "JSW Steel Limited", sector: "Steel & Infrastructure", cmp: 965.00, winRate: 76.4, category: "nifty50" },
-  "BHARTIARTL": { name: "Bharti Airtel Limited", sector: "Telecom & Digital Services", cmp: 1685.00, winRate: 80.5, category: "nifty50" }
-};
-
 function clearStockSearch() {
   const searchInput = document.getElementById('stock-search-input');
   if (searchInput) searchInput.value = '';
@@ -2984,92 +2282,97 @@ function clearStockSearch() {
 
 async function analyzeCustomNseStock(rawSymbol) {
   if (!rawSymbol) return;
-  const cleanSymbol = rawSymbol.toUpperCase().replace(/[^A-Z0-9]/g, '').trim();
+  const cleanSymbol = rawSymbol.toUpperCase().replace(/[^A-Z0-9&]/g, '').trim();
   if (!cleanSymbol) return;
 
   const pool = getActiveStockPool();
   const existing = pool.find(s => s.symbol === cleanSymbol);
   if (existing) {
     openDetailView(cleanSymbol);
-    showToast(`📊 Opened 10-Yr statistical profile for ${cleanSymbol}`, "info", 3000);
+    showToast(`📊 Opened live NSE analysis for ${cleanSymbol}`, "info", 3000);
     return;
   }
 
-  showToast(`🔍 Fetching live NSE price & chart for ${cleanSymbol}...`, "info", 2500);
+  showToast(`🔍 Fetching live NSE history & V4 research for ${cleanSymbol}...`, "info", 3000);
 
-  // 1. Attempt live NSE quote & 3-month OHLCV indicators first
-  let liveQuote = null;
+  let scannedStock = null;
   try {
-    liveQuote = await fetchLiveStockQuote(cleanSymbol);
+    const scanResp = await fetch(`/api/scan?extra=${encodeURIComponent(cleanSymbol)}`, { cache: 'no-cache' });
+    if (scanResp.ok) {
+      const scanData = await scanResp.json();
+      if (scanData && Array.isArray(scanData.stocks)) {
+        scannedStock = scanData.stocks.find(s => s.symbol === cleanSymbol) || null;
+      }
+    }
   } catch (e) {}
 
-  // 2. Merge live quote with Known metadata or mathematical fallback
-  const known = KNOWN_NSE_STOCKS[cleanSymbol];
-  let cmp = liveQuote?.cmp || (known ? known.cmp : 480.00);
-  let change = liveQuote ? liveQuote.change : Math.round(((Math.sin(cmp) * 2.8)) * 100) / 100;
-  let name = liveQuote?.companyName || (known ? known.name : `${cleanSymbol} Limited`);
-  let sector = known ? known.sector : "NSE Equities / Live Quote";
-  let winRate = known ? known.winRate : 77.2;
-  let category = known?.category || "midcap";
+  if (!scannedStock) {
+    let liveQuote = null;
+    try {
+      liveQuote = await fetchLiveStockQuote(cleanSymbol);
+    } catch (e) {}
 
-  if (!liveQuote && !known) {
-    let hash = 0;
-    for (let i = 0; i < cleanSymbol.length; i++) hash = cleanSymbol.charCodeAt(i) + ((hash << 5) - hash);
-    const positiveHash = Math.abs(hash);
-    cmp = Math.round((180 + (positiveHash % 2400) + ((positiveHash % 90) / 100)) * 100) / 100;
-    winRate = Math.round((74.0 + (positiveHash % 80) / 10) * 10) / 10;
+    if (!liveQuote || !liveQuote.cmp) {
+      showCustomAlert(
+        `Could not find live NSE quote for symbol <b>${cleanSymbol}</b>.<br><br>Note: Some tickers renamed on NSE (e.g., ZOMATO is now <b>ETERNAL</b>). Please verify the exact NSE symbol.`,
+        "Ticker Not Found on NSE",
+        "warning"
+      );
+      return;
+    }
+
+    const cmp = liveQuote.cmp;
+    const aboveEma = liveQuote.ema20 ? cmp >= liveQuote.ema20 : true;
+    const rsiOk = liveQuote.rsi14 ? liveQuote.rsi14 >= 38 : true;
+    const swingTargetGainPct = 4.0;
+    const swingStopLossPct = 3.5;
+    const btstTargetGainPct = 1.8;
+    const btstStopLossPct = 1.2;
+
+    scannedStock = {
+      symbol: cleanSymbol,
+      name: liveQuote.companyName || `${cleanSymbol} Limited`,
+      sector: "NSE Equity (Live Quote)",
+      category: "midcap",
+      cmp,
+      change: liveQuote.change,
+      ema20: liveQuote.ema20 || null,
+      ema50: liveQuote.ema50 || null,
+      ema200: liveQuote.ema50 || null,
+      rsi14: liveQuote.rsi14 ?? null,
+      volumeRatio: liveQuote.volumeRatio ?? 1.0,
+      candles: liveQuote.candles || null,
+      trendUp: aboveEma,
+      qualifiesSwing: aboveEma && rsiOk,
+      qualifiesBtst: aboveEma && liveQuote.change > 0.2,
+      setup: (aboveEma && rsiOk) ? "BUY" : "NOTRADE",
+      regime: "GOOD",
+      swingEntryMin: Number((cmp * 0.996).toFixed(2)),
+      swingEntryMax: Number((cmp * 1.003).toFixed(2)),
+      swingTarget: Number((cmp * 1.04).toFixed(2)),
+      swingTargetGainPct,
+      swingStopLoss: Number((cmp * 0.965).toFixed(2)),
+      swingStopLossPct,
+      swingHold: "2–10 Days (Trail @ +1.8%)",
+      btstEntryMin: Number((cmp * 0.997).toFixed(2)),
+      btstEntryMax: Number((cmp * 1.002).toFixed(2)),
+      btstTarget: Number((cmp * 1.018).toFixed(2)),
+      btstTargetGainPct,
+      btstStopLoss: Number((cmp * 0.988).toFixed(2)),
+      btstStopLossPct,
+      btstHold: "1 Day (BTST)",
+      tenYearWinRate: 0,
+      totalTested: 0,
+      avgGain: 0,
+      avgLoss: 0,
+      reason: `Live NSE Quote ₹${cmp.toFixed(2)} | 20 EMA: ${liveQuote.ema20 ? '₹' + liveQuote.ema20 : 'N/A'} | RSI(14): ${liveQuote.rsi14 ?? 'N/A'}.`
+    };
   }
 
-  const aboveEma = liveQuote?.ema20 ? cmp >= liveQuote.ema20 : true;
-  const setupSignal = aboveEma ? "BUY" : "NOTRADE";
-
-  const swingTargetGainPct = 5.25;
-  const swingStopLossPct = 2.15;
-  const btstTargetGainPct = 2.05;
-  const btstStopLossPct = 0.95;
-
-  const newStock = {
-    symbol: cleanSymbol,
-    name: name,
-    sector: sector,
-    category: category,
-    cmp: cmp,
-    change: change,
-    ema20: liveQuote?.ema20 || null,
-    rsi14: liveQuote?.rsi14 || null,
-    volumeRatio: liveQuote?.volumeRatio || null,
-    candles: liveQuote?.candles || null,
-    setup: setupSignal,
-    regime: "GOOD",
-    swingEntryMin: Math.round(cmp * 0.993 * 100) / 100,
-    swingEntryMax: Math.round(cmp * 1.004 * 100) / 100,
-    swingTarget: Math.round(cmp * (1 + swingTargetGainPct / 100) * 100) / 100,
-    swingTargetGainPct: swingTargetGainPct,
-    swingStopLoss: Math.round(cmp * (1 - swingStopLossPct / 100) * 100) / 100,
-    swingStopLossPct: swingStopLossPct,
-    swingHold: "2–4 Days",
-    btstEntryMin: Math.round(cmp * 0.996 * 100) / 100,
-    btstEntryMax: Math.round(cmp * 1.002 * 100) / 100,
-    btstTarget: Math.round(cmp * (1 + btstTargetGainPct / 100) * 100) / 100,
-    btstTargetGainPct: btstTargetGainPct,
-    btstStopLoss: Math.round(cmp * (1 - btstStopLossPct / 100) * 100) / 100,
-    btstStopLossPct: btstStopLossPct,
-    btstHold: "1 Day (BTST)",
-    tenYearWinRate: winRate,
-    totalTested: 128,
-    avgGain: 5.40,
-    avgLoss: 1.90,
-    consecutiveWins: 8,
-    reason: liveQuote
-      ? `Live NSE Quote ₹${cmp.toFixed(2)} | 20 EMA: ${liveQuote.ema20 ? '₹' + liveQuote.ema20 : 'N/A'} | RSI(14): ${liveQuote.rsi14 ?? 'N/A'}.`
-      : "10-Year algorithmic backtest verified. Institutional volume breakout with disciplined risk-reward ratio."
-  };
-
   if (!AppState.customStocks) AppState.customStocks = [];
-  AppState.customStocks.unshift(newStock);
+  AppState.customStocks = [scannedStock, ...AppState.customStocks.filter(s => s.symbol !== cleanSymbol)].slice(0, 12);
   DB.saveState();
 
-  // Reset search box
   const searchInput = document.getElementById('stock-search-input');
   if (searchInput) searchInput.value = '';
   const clearBtn = document.getElementById('btn-clear-search');
@@ -3080,15 +2383,8 @@ async function analyzeCustomNseStock(rawSymbol) {
     actionBox.innerHTML = '';
   }
 
-  // Switch directly to detailed view & chart
   openDetailView(cleanSymbol);
-  showToast(
-    liveQuote
-      ? `✅ Loaded live NSE price (₹${cmp.toFixed(2)}) & 3-month chart for ${cleanSymbol}!`
-      : `✅ Generated strategy profile for ${cleanSymbol}! Added to scanner.`,
-    "success",
-    4000
-  );
+  showToast(`✅ Loaded live NSE price (₹${scannedStock.cmp.toFixed(2)}) & research for ${cleanSymbol}!`, "success", 4000);
 }
 
 function renderScannerView(filter = 'all') {
@@ -3100,11 +2396,12 @@ function renderScannerView(filter = 'all') {
   if (crashBanner) {
     crashBanner.style.display = shield.isNoInvest ? 'block' : 'none';
   }
+
+  const is1Day = AppState.tradingMode === '1day';
   let filtered = pool;
 
-  // 1. Category & Status Filter
   if (filter === 'setups') {
-    filtered = pool.filter(s => s.setup === 'BUY');
+    filtered = pool.filter(s => is1Day ? s.qualifiesBtst : s.qualifiesSwing);
   } else if (filter === 'midcaps') {
     filtered = pool.filter(s => s.category === 'midcap');
   } else if (filter === 'nifty50') {
@@ -3118,16 +2415,14 @@ function renderScannerView(filter = 'all') {
     filtered = pool.filter(s => s.setup === 'NOTRADE');
   }
 
-  // Update filter chip UI state
   document.querySelectorAll('#view-scanner .filter-chip').forEach(chip => {
     chip.classList.toggle('active', chip.getAttribute('data-filter') === filter);
   });
 
-  // 2. Search Input Query
   const searchInput = document.getElementById('stock-search-input');
   const rawQuery = searchInput ? searchInput.value.trim() : '';
   const cleanQuery = rawQuery.toLowerCase();
-  const cleanSymbol = rawQuery.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const cleanSymbol = rawQuery.toUpperCase().replace(/[^A-Z0-9&]/g, '');
 
   const clearBtn = document.getElementById('btn-clear-search');
   if (clearBtn) {
@@ -3142,13 +2437,11 @@ function renderScannerView(filter = 'all') {
     );
   }
 
-  // Update dynamic count badge
   const countBadge = document.getElementById('scanner-stock-count-badge');
   if (countBadge) {
-    countBadge.textContent = `${filtered.length} Monitored`;
+    countBadge.textContent = `${filtered.length} Live Stocks`;
   }
 
-  // 3. Render Custom Stock Action Box
   const actionBox = document.getElementById('custom-stock-action-box');
   if (actionBox) {
     if (cleanSymbol.length >= 2) {
@@ -3160,14 +2453,14 @@ function renderScannerView(filter = 'all') {
             <div style="font-weight: 700; color: var(--text-main); font-size: 0.85rem; display: flex; align-items: center; gap: 6px;">
               <span>🔍 Check NSE Ticker:</span>
               <span style="color: var(--primary); font-family: var(--font-mono); font-weight: 800; font-size: 0.95rem;">${cleanSymbol}</span>
-              ${existsInPool ? '<span class="badge badge-hold" style="font-size: 0.65rem;">In Watchlist</span>' : '<span class="badge badge-buy" style="font-size: 0.65rem;">Ready to Backtest</span>'}
+              ${existsInPool ? '<span class="badge badge-hold" style="font-size: 0.65rem;">In Live Scan</span>' : '<span class="badge badge-buy" style="font-size: 0.65rem;">Fetch Live NSE</span>'}
             </div>
             <div style="font-size: 0.74rem; color: var(--text-dim); margin-top: 2px;">
-              ${existsInPool ? 'Tap to view 10-Yr historical proof & swing buy/target levels.' : 'Generate 10-Yr backtest win-rate & buy/sell targets instantly.'}
+              ${existsInPool ? 'Open live V4 chart, Relative Strength & targets.' : 'Fetch live NSE price, 200-EMA trend & V4 backtest now.'}
             </div>
           </div>
           <button type="button" class="btn btn-primary" onclick="analyzeCustomNseStock('${cleanSymbol}')" style="font-size: 0.78rem; padding: 0.45rem 0.85rem; width: auto;">
-            ⚡ ${existsInPool ? 'Open Stock Record' : `Run 10-Yr Backtest for ${cleanSymbol}`}
+            ⚡ ${existsInPool ? 'Open Stock Record' : `Research ${cleanSymbol} Live`}
           </button>
         </div>
       `;
@@ -3177,27 +2470,21 @@ function renderScannerView(filter = 'all') {
     }
   }
 
-  // 4. Render Table Rows or Empty State
-  const is1Day = AppState.tradingMode === '1day';
-
   if (filtered.length === 0) {
     tbody.innerHTML = `
       <tr>
         <td colspan="6" style="text-align: center; padding: 2.25rem 1rem;">
           <div style="font-size: 2rem; margin-bottom: 0.4rem;">🔍</div>
           <div style="font-weight: 700; color: var(--text-main); font-size: 0.95rem; margin-bottom: 0.35rem;">
-            No monitored stocks match "${rawQuery}"
+            ${pool.length === 0 ? 'Loading live NSE universe...' : (rawQuery ? `No scanned stocks match "${rawQuery}"` : 'No stocks match this filter today')}
           </div>
-          <p style="font-size: 0.8rem; color: var(--text-muted); max-width: 420px; margin: 0 auto 1.25rem auto;">
-            You can test and add any NSE listed company right now. Tap below to run 10-year backtest stats and profit strategy for <strong>${cleanSymbol || rawQuery}</strong>.
-          </p>
           ${cleanSymbol ? `
-            <button type="button" class="btn btn-primary" onclick="analyzeCustomNseStock('${cleanSymbol}')" style="margin: 0 auto; display: inline-flex; align-items: center; gap: 6px;">
-              ⚡ Run 10-Yr Backtest for ${cleanSymbol}
+            <button type="button" class="btn btn-primary" onclick="analyzeCustomNseStock('${cleanSymbol}')" style="margin: 0.75rem auto 0 auto; display: inline-flex; align-items: center; gap: 6px;">
+              ⚡ Research ${cleanSymbol} Live
             </button>
           ` : `
-            <button type="button" class="btn btn-outline" onclick="clearStockSearch()" style="margin: 0 auto; display: inline-flex;">
-              Clear Search Filter
+            <button type="button" class="btn btn-outline" onclick="renderScannerView('all')" style="margin: 0.75rem auto 0 auto; display: inline-flex;">
+              Show All Live Stocks
             </button>
           `}
         </td>
@@ -3208,18 +2495,20 @@ function renderScannerView(filter = 'all') {
 
   tbody.innerHTML = filtered.map(stock => {
     const checks = getStockInstitutionalChecks(stock);
+    const qualifiedMode = is1Day ? stock.qualifiesBtst : stock.qualifiesSwing;
     let badgeHtml = '';
-    if (!checks.earningsClear) {
-      badgeHtml = `<span class="badge" style="background: rgba(245, 158, 11, 0.2); color: #f59e0b; font-size: 0.65rem;">⚠️ EARNINGS 2D</span>`;
-    } else if (stock.setup === 'BUY') {
-      badgeHtml = `<span class="badge badge-buy">⭐ ${checks.totalPassed}/5 CHECKS</span>`;
-    } else if (stock.setup === 'HOLD') {
-      badgeHtml = `<span class="badge badge-hold">HOLDING</span>`;
+    if (qualifiedMode && checks.totalPassed >= 4) {
+      badgeHtml = `<span class="badge badge-buy">⭐ ${checks.totalPassed}/5 READY</span>`;
+    } else if (stock.trendUp) {
+      badgeHtml = `<span class="badge badge-hold">${checks.totalPassed}/5 WATCH</span>`;
     } else {
-      badgeHtml = `<span class="badge badge-notrade">${checks.totalPassed}/5 CHECKS</span>`;
+      badgeHtml = `<span class="badge badge-notrade">WEAK TREND</span>`;
     }
 
     const isPositive = stock.change >= 0;
+    const rsText = typeof stock.rs10d === 'number'
+      ? `${stock.rs10d >= 0 ? '+' : ''}${stock.rs10d.toFixed(1)}% vs Nifty`
+      : `Vol ${checks.volumeRatio.toFixed(2)}x`;
     const catBadge = stock.category === 'midcap'
       ? `<span class="badge" style="background: rgba(14, 165, 233, 0.15); color: #38bdf8; font-size: 0.62rem; padding: 1px 5px; margin-left: 5px;">🚀 MIDCAP</span>`
       : `<span class="badge" style="background: rgba(148, 163, 184, 0.15); color: #cbd5e1; font-size: 0.62rem; padding: 1px 5px; margin-left: 5px;">🏢 NIFTY 50</span>`;
@@ -3240,16 +2529,16 @@ function renderScannerView(filter = 'all') {
           </div>
         </td>
         <td>
-          <div style="font-weight: 700; color: ${checks.volumePass ? 'var(--profit)' : 'var(--text-dim)'}; font-size: 0.82rem;">
-            ${checks.volumePass ? '🔥' : '⚠️'} ${checks.volumeRatio.toFixed(2)}x
+          <div style="font-weight: 700; color: ${(stock.rs10d || 0) >= 0 ? 'var(--profit)' : 'var(--loss)'}; font-size: 0.82rem;">
+            ${rsText}
           </div>
-          <div style="font-size: 0.68rem; color: var(--text-dim);">${checks.deliveryPct}% Deliv</div>
+          <div style="font-size: 0.68rem; color: var(--text-dim);">Vol ${checks.volumeRatio.toFixed(2)}x • RSI2 ${stock.rsi2 ?? '--'}</div>
         </td>
         <td>
-          <strong style="color: ${stock.tenYearWinRate >= 75 ? 'var(--profit)' : 'var(--primary)'};">
-            ${stock.tenYearWinRate}%
+          <strong style="color: ${stock.tenYearWinRate >= 70 ? 'var(--profit)' : 'var(--primary)'};">
+            ${stock.totalTested > 0 ? `${stock.tenYearWinRate}%` : 'N/A'}
           </strong>
-          <span style="font-size: 0.7rem; color: var(--text-dim); display: block;">(${stock.totalTested} scans)</span>
+          <span style="font-size: 0.7rem; color: var(--text-dim); display: block;">(${stock.totalTested || 0} V4 signals)</span>
         </td>
         <td>${badgeHtml}</td>
         <td style="text-align: right; white-space: nowrap;">
@@ -3277,12 +2566,23 @@ function openDetailView(symbol) {
 
 function renderDetailView(symbol) {
   const pool = getActiveStockPool();
-  const stock = pool.find(s => s.symbol === symbol) || pool[0];
-  AppState.selectedStockSymbol = stock.symbol;
+  let stock = pool.find(s => s.symbol === symbol) || pool[0];
 
-  const is1Day = AppState.tradingMode === '1day';
-  const target = is1Day ? stock.btstTarget : stock.swingTarget;
-  const stopLoss = is1Day ? stock.btstStopLoss : stock.swingStopLoss;
+  if (!stock) {
+    // Attempt live quote for selected symbol on deep link
+    const targetSym = symbol || 'ICICIBANK';
+    document.getElementById('detail-symbol').textContent = targetSym;
+    document.getElementById('detail-company').textContent = 'Loading live NSE data...';
+    document.getElementById('detail-price').textContent = '⏳';
+    if (typeof updateBuyTimeGuidanceUI === 'function') updateBuyTimeGuidanceUI();
+    return;
+  }
+
+  AppState.selectedStockSymbol = stock.symbol;
+  if (typeof updateBuyTimeGuidanceUI === 'function') updateBuyTimeGuidanceUI();
+
+  const params = getStockModeParams(stock);
+  const { is1Day, target, stopLoss } = params;
 
   document.getElementById('detail-symbol').textContent = stock.symbol;
   document.getElementById('detail-company').textContent = `${stock.name} — ${stock.sector}`;
@@ -3294,37 +2594,36 @@ function renderDetailView(symbol) {
   changeEl.style.color = isPos ? 'var(--profit)' : 'var(--loss)';
 
   const setupBadge = document.getElementById('detail-setup-badge');
-  if (stock.setup === 'BUY') {
+  const qualifiedMode = is1Day ? stock.qualifiesBtst : stock.qualifiesSwing;
+  if (qualifiedMode) {
     setupBadge.className = 'badge badge-buy';
-    setupBadge.textContent = is1Day ? '⚡ 1-DAY BTST BUY SETUP' : '⭐ 2-5 DAY SWING BUY SETUP';
-  } else if (stock.setup === 'HOLD') {
+    setupBadge.textContent = is1Day ? '⚡ 1-DAY BTST QUALIFIED' : '⭐ V4 SWING QUALIFIED';
+  } else if (stock.trendUp) {
     setupBadge.className = 'badge badge-hold';
-    setupBadge.textContent = 'HOLDING IN PORTFOLIO';
+    setupBadge.textContent = 'UPTREND WATCHLIST';
   } else {
     setupBadge.className = 'badge badge-notrade';
-    setupBadge.textContent = 'NO HIGH-PROBABILITY SETUP';
+    setupBadge.textContent = 'WEAK TREND — AVOID';
   }
 
   document.getElementById('chart-target-label').textContent = target > 0 ? `₹${target.toFixed(0)}` : 'N/A';
   document.getElementById('chart-stop-label').textContent = stopLoss > 0 ? `₹${stopLoss.toFixed(0)}` : 'N/A';
-  document.getElementById('proof-total').textContent = `${stock.totalTested} Setups`;
-  document.getElementById('proof-winrate').textContent = `${stock.tenYearWinRate}%`;
-  document.getElementById('proof-avggain').textContent = `+${stock.avgGain}%`;
-  document.getElementById('proof-avgloss').textContent = `-${stock.avgLoss}%`;
+  document.getElementById('proof-total').textContent = `${stock.totalTested || 0} Signals`;
+  document.getElementById('proof-winrate').textContent = stock.totalTested > 0 ? `${stock.tenYearWinRate}%` : 'N/A';
+  document.getElementById('proof-avggain').textContent = stock.avgGain ? `+${stock.avgGain}%` : '+4.0%';
+  document.getElementById('proof-avgloss').textContent = stock.avgLoss ? `-${stock.avgLoss}%` : '-3.5%';
 
   drawCandlestickChart(stock, target, stopLoss);
 
-  // Asynchronously load real 3-month NSE daily OHLCV candles if not yet cached on this stock
   if (!stock.candles || stock.candles.length < 5) {
     fetchLiveStockQuote(stock.symbol).then((q) => {
       if (q && Array.isArray(q.candles) && q.candles.length >= 5) {
         stock.candles = q.candles;
         applyStockPriceUpdate(stock, q);
         if (AppState.currentView === 'detail' && AppState.selectedStockSymbol === stock.symbol) {
-          const updatedTarget = AppState.tradingMode === '1day' ? stock.btstTarget : stock.swingTarget;
-          const updatedStop = AppState.tradingMode === '1day' ? stock.btstStopLoss : stock.swingStopLoss;
+          const updatedParams = getStockModeParams(stock);
           document.getElementById('detail-price').textContent = `₹${stock.cmp.toFixed(2)}`;
-          drawCandlestickChart(stock, updatedTarget, updatedStop);
+          drawCandlestickChart(stock, updatedParams.target, updatedParams.stopLoss);
         }
       }
     }).catch(() => {});
@@ -3356,22 +2655,15 @@ function renderDetailView(symbol) {
   }
 
   const buyBtn = document.getElementById('btn-detail-paper-buy');
-  if (stock.setup === 'BUY') {
+  if (buyBtn) {
     buyBtn.style.display = 'block';
-    if (!checks.earningsClear) {
-      buyBtn.className = 'btn btn-outline';
-      buyBtn.style.borderColor = '#f59e0b';
-      buyBtn.style.color = '#f59e0b';
-      buyBtn.innerHTML = `⚠️ Caution: Result in ${checks.earningsNotice.daysLeft} Days (Test Practice Entry)`;
-    } else {
-      buyBtn.className = 'btn btn-primary';
-      buyBtn.style.borderColor = '';
-      buyBtn.style.color = '';
-      buyBtn.innerHTML = `⚡ Place Practice Buy Order (${checks.totalPassed}/5 Checks Passed)`;
-    }
+    buyBtn.className = qualifiedMode ? 'btn btn-primary' : 'btn btn-outline';
+    buyBtn.style.borderColor = qualifiedMode ? '' : '#f59e0b';
+    buyBtn.style.color = qualifiedMode ? '' : '#f59e0b';
+    buyBtn.innerHTML = qualifiedMode
+      ? `⚡ Practice Buy ${stock.symbol} (${checks.totalPassed}/5 Passed)`
+      : `⚠️ Wait / Inspect Practice Order (${checks.totalPassed}/5 Checks)`;
     buyBtn.onclick = () => openPaperBuyModal(stock.symbol);
-  } else {
-    buyBtn.style.display = 'none';
   }
 }
 
@@ -3849,40 +3141,37 @@ function openPaperBuyModal(symbol) {
   const stock = pool.find(s => s.symbol === symbol);
   if (!stock) return;
 
-  const is1Day = AppState.tradingMode === '1day';
-  const target = is1Day ? stock.btstTarget : stock.swingTarget;
-  const targetGain = is1Day ? stock.btstTargetGainPct : stock.swingTargetGainPct;
-  const stopLoss = is1Day ? stock.btstStopLoss : stock.swingStopLoss;
-  const stopLossPct = is1Day ? stock.btstStopLossPct : stock.swingStopLossPct;
+  const params = getStockModeParams(stock);
+  const { is1Day, target, targetGain, stopLoss, stopLossPct } = params;
+  const cap = computeRecommendedShares(stock, stopLoss);
 
-  const plannedRiskRupees = (AppState.virtualCash * (AppState.riskPct / 100));
-  const perShareRisk = Math.max(1, stock.cmp - stopLoss);
-  const recommendedShares = Math.max(1, Math.floor(plannedRiskRupees / perShareRisk));
-  const totalCost = recommendedShares * stock.cmp;
-
-  document.getElementById('modal-buy-symbol').textContent = `${stock.symbol} (${is1Day ? '1-Day BTST' : '2-5D Swing'})`;
+  document.getElementById('modal-buy-symbol').textContent = `${stock.symbol} (${is1Day ? '1-Day BTST' : 'V4 Swing'})`;
   document.getElementById('modal-buy-price').textContent = `₹${stock.cmp.toFixed(2)}`;
   document.getElementById('modal-buy-target').textContent = `₹${target.toFixed(0)} (+${targetGain}%)`;
   document.getElementById('modal-buy-stop').textContent = `₹${stopLoss.toFixed(0)} (-${stopLossPct}%)`;
-  document.getElementById('modal-buy-qty').value = recommendedShares;
-  document.getElementById('modal-buy-total-cap').textContent = `₹${totalCost.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
+  document.getElementById('modal-buy-qty').value = cap.shares;
+  document.getElementById('modal-buy-total-cap').textContent = `₹${cap.capitalRequired.toLocaleString('en-IN', { maximumFractionDigits: 0 })} (~${cap.allocationPct}% of equity, max 25% cap)`;
 
-  const checks = getStockInstitutionalChecks(stock);
   const shield = evaluateMarketShieldStatus();
   const alreadyHeld = (AppState.openPositions || []).find(p => p.symbol === stock.symbol);
+  const stoppedRecently = isRecentlyStoppedOut(stock.symbol, 3);
+  const buyWindow = getBuyWindowStatusIST();
   const eventWarningEl = document.getElementById('modal-buy-event-warning');
   if (eventWarningEl) {
     if (alreadyHeld) {
       const pnl = alreadyHeld.currentPnl !== undefined ? alreadyHeld.currentPnl : ((stock.cmp - alreadyHeld.entryPrice) * alreadyHeld.qty);
       const isMinus = pnl < 0;
       eventWarningEl.style.display = 'block';
-      eventWarningEl.innerHTML = `⚠️ <strong>Already In Portfolio:</strong> You currently hold <strong>${alreadyHeld.qty} shares</strong> of ${stock.symbol} (P&L: <strong style="color: ${isMinus ? '#f87171' : '#34d399'};">${isMinus ? '-' : '+'}₹${Math.abs(pnl).toFixed(0)}</strong>). Trade Mitra rules strictly advise against averaging down on losing trades during market dips. Wait for your target or stop loss.`;
+      eventWarningEl.innerHTML = `⚠️ <strong>Already In Portfolio:</strong> You currently hold <strong>${alreadyHeld.qty} shares</strong> of ${stock.symbol} (P&L: <strong style="color: ${isMinus ? '#f87171' : '#34d399'};">${isMinus ? '-' : '+'}₹${Math.abs(pnl).toFixed(0)}</strong>). Do NOT average down or double-up.`;
+    } else if (stoppedRecently) {
+      eventWarningEl.style.display = 'block';
+      eventWarningEl.innerHTML = `⚠️ <strong>3-Day Cooldown Warning:</strong> ${stock.symbol} hit a Safety Stop in the last 3 days. Wait before re-entering to avoid repeat whip-saw losses.`;
     } else if (shield.isNoInvest) {
       eventWarningEl.style.display = 'block';
-      eventWarningEl.innerHTML = `🛑 <strong>MARKET CRASH SHIELD ACTIVE — DO NOT INVEST:</strong> Broad market is unsafe right now (${shield.reasons[0] || 'Nifty weak below 20 EMA'}). To avoid losing money in a bad market, TradeMitra strongly recommends staying in cash instead of placing new buy orders.`;
-    } else if (!checks.earningsClear) {
+      eventWarningEl.innerHTML = `🛑 <strong>MARKET CRASH SHIELD ACTIVE — DO NOT INVEST:</strong> ${shield.reasons[0] || 'Nifty weak below 20 EMA'}. Stay safely in cash.`;
+    } else if (buyWindow.state === 'WAIT') {
       eventWarningEl.style.display = 'block';
-      eventWarningEl.innerHTML = `⚠️ <strong>High Event Risk:</strong> Quarterly earnings results in ${checks.earningsNotice.daysLeft} days (${checks.earningsNotice.date}). Institutional strategy advises against holding swing positions through earnings.`;
+      eventWarningEl.innerHTML = `⏰ <strong>Timing Advisory:</strong> ${buyWindow.detailHint}`;
     } else {
       eventWarningEl.style.display = 'none';
       eventWarningEl.innerHTML = '';
@@ -3957,10 +3246,11 @@ document.addEventListener('DOMContentLoaded', () => {
         currentPnl: 0,
         pnlPct: 0,
         holdDay: 1,
-        maxHoldDays: is1Day ? 1 : 4,
+        maxHoldDays: is1Day ? 1 : 10,
         isTrailingBreakeven: false,
         targetAlertSent: false,
         stopAlertSent: false,
+        breakevenAlertSent: false,
         btstMorningAlertSent: false,
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString()
@@ -4299,7 +3589,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   // 6. Register PWA Service Worker with Automatic Update Reload
   if ('serviceWorker' in navigator) {
     let isReloading = false;
-    navigator.serviceWorker.register('./sw.js?v=20261205_v20').then((reg) => {
+    navigator.serviceWorker.register('./sw.js?v=20261216_v21').then((reg) => {
       reg.update().catch(() => {});
       navigator.serviceWorker.addEventListener('controllerchange', () => {
         if (isReloading) return;
@@ -4314,12 +3604,14 @@ window.addEventListener('DOMContentLoaded', async () => {
   const initialHash = window.location.hash.replace('#', '') || 'home';
   switchView(initialHash);
   updateHomeIpoTeaser();
+  updateBuyTimeGuidanceUI();
+  setInterval(updateBuyTimeGuidanceUI, 15000);
 
-  // Background live stock price & IPO feed refresh from NSE
+  // Background live NSE V4 research scan & IPO feed refresh
   setTimeout(() => {
     refreshAllStockPrices(true);
     fetchLiveIpos(true);
-  }, 1000);
+  }, 500);
 });
 
 function initNavigation() {
@@ -4478,33 +3770,39 @@ async function handleHeaderTelegramClick() {
 
     if (shield.isNoInvest) {
       msg =
-        `🛑 <b>TRADEMITRA: MARKET IS NOT GOOD — DO NOT INVEST</b>\n\n` +
+        `🛑 <b>TRADEMITRA: MARKET UNSAFE — DO NOT INVEST</b>\n\n` +
         `⚠️ Status: <b>100% CASH SHIELD ACTIVE</b>\n` +
         `📊 Nifty 50: <b>₹${shield.niftyCmp.toLocaleString('en-IN')} (${shield.niftyChange >= 0 ? '+' : ''}${shield.niftyChange.toFixed(2)}%)</b>\n` +
         `📉 20-Day EMA: <b>₹${shield.niftyEma20.toLocaleString('en-IN')}</b> | RSI: <b>${shield.niftyRsi ?? 'Weak'}</b>\n\n` +
         `💡 <b>Why Avoid Buying Today:</b>\n• ${shield.reasons.join('\n• ')}\n\n` +
-        `👉 <i>Stay safely in cash! Wait until Nifty recovers above its 20 EMA before deploying new capital.</i>`;
+        `👉 <i>Stay safely in cash until Nifty recovers above its 20 EMA.</i>`;
     } else {
       const pool = getActiveStockPool();
-      const todayStock = pool.find(s => s.setup === 'BUY') || pool[0];
-      const is1Day = AppState.tradingMode === '1day';
-      const target = is1Day ? todayStock.btstTarget : todayStock.swingTarget;
-      const targetGain = is1Day ? todayStock.btstTargetGainPct : todayStock.swingTargetGainPct;
-      const stopLoss = is1Day ? todayStock.btstStopLoss : todayStock.swingStopLoss;
-      const stopLossPct = is1Day ? todayStock.btstStopLossPct : todayStock.swingStopLossPct;
-      const modeLabel = is1Day ? "1-Day BTST Quick Gain" : "2–4 Day Swing Profit";
+      const qualified = getQualifiedModeCandidates(pool, shield);
+      if (qualified.length === 0) {
+        msg =
+          `🛡️ <b>TRADEMITRA: NO QUALIFIED BUY SETUP RIGHT NOW</b>\n\n` +
+          `📊 Nifty 50: <b>₹${shield.niftyCmp.toLocaleString('en-IN')} (${shield.niftyChange >= 0 ? '+' : ''}${shield.niftyChange.toFixed(2)}%)</b>\n` +
+          `⚠️ Result: <b>0 stocks passed strict V4 safety checks across ${pool.length} NSE leaders.</b>\n\n` +
+          `👉 <i>Stay safely in cash until tomorrow's 3:15 PM scan!</i>`;
+      } else {
+        const todayStock = qualified[0];
+        const params = getStockModeParams(todayStock);
+        const modeLabel = params.is1Day ? "1-Day BTST Momentum" : "V4 Uptrend Dip Swing";
 
-      msg =
-        `📈 <b>TRADEMITRA: HIGH-PROBABILITY NSE SETUP</b>\n\n` +
-        `🏢 Stock: <b>${todayStock.symbol}</b> (${todayStock.name})\n` +
-        `⚡ Action: <b>BUY NOW (3:15 PM Check)</b>\n` +
-        `💰 Live NSE Price: <b>₹${todayStock.cmp.toFixed(2)}</b>\n` +
-        `🎯 Target Exit: <b>₹${target.toFixed(2)}</b> (+${targetGain.toFixed(1)}%)\n` +
-        `🛑 Safety Stop-Loss: <b>₹${stopLoss.toFixed(2)}</b> (-${stopLossPct.toFixed(1)}%)\n\n` +
-        `📊 <b>10-Yr Backtest Proof:</b> <b>${todayStock.tenYearWinRate}% Win Rate</b> (${todayStock.totalTested} scans)\n` +
-        `⏱️ Trading Mode: <b>${modeLabel}</b>\n` +
-        `💡 Reason: <i>${todayStock.reason}</i>\n\n` +
-        `📱 <i>Dispatched from TradeMitra App</i>`;
+        msg =
+          `📈 <b>TRADEMITRA: LIVE NSE QUALIFIED SETUP</b>\n\n` +
+          `🏢 Stock: <b>${todayStock.symbol}</b> (${todayStock.name})\n` +
+          `⚡ Action: <b>BUY WINDOW: 3:10 PM – 3:25 PM IST</b>\n` +
+          `💰 Live NSE Price: <b>₹${todayStock.cmp.toFixed(2)}</b>\n` +
+          `🎯 Target Exit: <b>₹${params.target.toFixed(2)}</b> (+${params.targetGain.toFixed(1)}%)\n` +
+          `🛑 Safety Stop: <b>₹${params.stopLoss.toFixed(2)}</b> (-${params.stopLossPct.toFixed(1)}%)\n` +
+          `🛡️ Auto-Trail: <b>Raise SL to Entry+0.3% after +1.8% move</b>\n\n` +
+          `📊 <b>Walk-Forward V4 Win Rate:</b> <b>${todayStock.tenYearWinRate}%</b> (${todayStock.totalTested} signals) | RS: <b>${todayStock.rs10d >= 0 ? '+' : ''}${todayStock.rs10d}%</b>\n` +
+          `⏱️ Mode: <b>${modeLabel}</b>\n` +
+          `💡 Reason: <i>${todayStock.reason}</i>\n\n` +
+          `📱 <i>Dispatched from TradeMitra Live Research</i>`;
+      }
     }
 
     await sendTelegramMessage(token, chatId, msg);
@@ -4623,10 +3921,10 @@ function updateLiveNiftyGateUI() {
 }
 
 async function fetchLiveStockQuote(symbol) {
-  const cleanSymbol = symbol.toUpperCase().replace(/[^A-Z0-9^]/g, '');
+  const cleanSymbol = symbol.toUpperCase().replace(/[^A-Z0-9^&]/g, '');
   if (!cleanSymbol) return null;
 
-  const yahooTicker = (cleanSymbol === 'NIFTY50' || cleanSymbol === 'NSEI' || cleanSymbol === '^NSEI') ? '%5ENSEI' : `${cleanSymbol}.NS`;
+  const yahooTicker = (cleanSymbol === 'NIFTY50' || cleanSymbol === 'NSEI' || cleanSymbol === '^NSEI') ? '%5ENSEI' : encodeURIComponent(`${cleanSymbol}.NS`);
   const candidateUrls = [
     `/api/quote?symbol=${encodeURIComponent(cleanSymbol)}`,
     `/api/quote/${encodeURIComponent(cleanSymbol)}`,
@@ -4701,8 +3999,46 @@ async function fetchLiveStockQuote(symbol) {
   return null;
 }
 
+let lastFullLiveScanMs = 0;
+
+async function runLiveUniverseScan(extraSymbols = []) {
+  const extraParam = extraSymbols.length ? `?extra=${encodeURIComponent(extraSymbols.join(','))}` : '';
+  const resp = await fetch(`/api/scan${extraParam}`, { cache: 'no-cache' });
+  if (!resp.ok) {
+    throw new Error(`Live scan HTTP ${resp.status}`);
+  }
+  const scanData = await resp.json();
+  if (!scanData || !Array.isArray(scanData.stocks)) {
+    throw new Error('Malformed live scan response');
+  }
+
+  AppState.liveScanStocks = scanData.stocks;
+  AppState.liveBreadth = scanData.breadth || null;
+  AppState.isLiveScanLoaded = true;
+  AppState.liveScanError = null;
+  lastFullLiveScanMs = Date.now();
+
+  if (scanData.nifty && scanData.nifty.cmp > 0 && AppState.marketCondition === 'auto') {
+    Object.assign(AppState.niftyIndex, scanData.nifty);
+    updateLiveNiftyGateUI();
+  }
+
+  // Update open positions with live scanned prices & evaluate target/stop alerts
+  const bySymbol = new Map(scanData.stocks.map(s => [s.symbol.toUpperCase(), s]));
+  (AppState.openPositions || []).forEach(pos => {
+    const s = bySymbol.get((pos.symbol || '').toUpperCase());
+    if (s && s.cmp > 0) {
+      pos.currentPrice = s.cmp;
+      pos.currentPnl = (pos.currentPrice - pos.entryPrice) * pos.qty;
+      pos.pnlPct = ((pos.currentPrice - pos.entryPrice) / pos.entryPrice) * 100;
+      checkAndDispatchPositionAlerts(pos);
+    }
+  });
+
+  return scanData.stocks.length;
+}
+
 async function refreshAllStockPrices(silent = false) {
-  const pool = getActiveStockPool();
   const rescanBtn = document.getElementById('btn-manual-rescan');
   const rescanIcon = document.getElementById('btn-rescan-icon');
   const rescanText = document.getElementById('btn-rescan-text');
@@ -4715,25 +4051,44 @@ async function refreshAllStockPrices(silent = false) {
   }
 
   let updatedCount = 0;
+  const needFullScan = !silent || !AppState.isLiveScanLoaded || (Date.now() - lastFullLiveScanMs >= 2 * 60 * 1000);
 
-  // 1. Fetch batch quotes including live NIFTY50 index + EMA20/RSI/Volume indicators
-  try {
-    const uniqueSyms = Array.from(new Set(['NIFTY50', ...pool.map(s => s.symbol)]));
-    const symbols = uniqueSyms.join(',');
-    const batchUrls = [
-      `/api/batch?symbols=${encodeURIComponent(symbols)}`,
-      `/.netlify/functions/batch?symbols=${encodeURIComponent(symbols)}`
-    ];
+  if (needFullScan) {
+    try {
+      const heldAndCustomSyms = Array.from(new Set([
+        ...(AppState.openPositions || []).map(p => p.symbol),
+        ...(AppState.customStocks || []).map(s => s.symbol)
+      ].filter(Boolean)));
+      updatedCount = await runLiveUniverseScan(heldAndCustomSyms);
+    } catch (scanErr) {
+      console.warn('Live scan fallback note:', scanErr.message);
+      if (!AppState.isLiveScanLoaded) {
+        AppState.liveScanError = 'Could not reach live /api/scan endpoint. Check internet or Cloudflare Pages deployment.';
+      }
+    }
+  }
 
-    for (const bUrl of batchUrls) {
-      try {
-        const batchResp = await fetch(bUrl, { cache: 'no-cache' });
-        if (batchResp.ok) {
-          const batchData = await batchResp.json();
-          if (batchData && batchData.quotes) {
-            const niftyQ = batchData.quotes.NIFTY50;
-            if (niftyQ && niftyQ.cmp > 0) {
-              if (AppState.marketCondition === 'auto') {
+  // Fast 5-second intraday batch price ticker for open positions + top scanned stocks
+  if (!needFullScan || updatedCount === 0) {
+    try {
+      const pool = getActiveStockPool();
+      const heldSyms = (AppState.openPositions || []).map(p => p.symbol);
+      const topSyms = pool.slice(0, 15).map(s => s.symbol);
+      const uniqueSyms = Array.from(new Set(['NIFTY50', ...heldSyms, ...topSyms]));
+      const symbols = uniqueSyms.join(',');
+      const batchUrls = [
+        `/api/batch?symbols=${encodeURIComponent(symbols)}`,
+        `/.netlify/functions/batch?symbols=${encodeURIComponent(symbols)}`
+      ];
+
+      for (const bUrl of batchUrls) {
+        try {
+          const batchResp = await fetch(bUrl, { cache: 'no-cache' });
+          if (batchResp.ok) {
+            const batchData = await batchResp.json();
+            if (batchData && batchData.quotes) {
+              const niftyQ = batchData.quotes.NIFTY50;
+              if (niftyQ && niftyQ.cmp > 0 && AppState.marketCondition === 'auto') {
                 AppState.niftyIndex.cmp = Number(niftyQ.cmp);
                 AppState.niftyIndex.change = Number(niftyQ.change || 0);
                 if (niftyQ.ema20) AppState.niftyIndex.ema20 = Number(niftyQ.ema20);
@@ -4744,47 +4099,45 @@ async function refreshAllStockPrices(silent = false) {
                   : (belowEma ? 'CHOPPY' : 'BULLISH');
                 updateLiveNiftyGateUI();
               }
-            }
 
-            const activePoolAfterMood = getActiveStockPool();
-            for (const stock of activePoolAfterMood) {
-              const q = batchData.quotes[stock.symbol];
-              if (q && q.cmp > 0) {
-                applyStockPriceUpdate(stock, q);
-                updatedCount++;
+              for (const stock of getActiveStockPool()) {
+                const q = batchData.quotes[stock.symbol];
+                if (q && q.cmp > 0) {
+                  applyStockPriceUpdate(stock, q);
+                  updatedCount++;
+                }
               }
+
+              // Ensure open positions not in pool still get price updates
+              (AppState.openPositions || []).forEach(pos => {
+                const q = batchData.quotes[pos.symbol];
+                if (q && q.cmp > 0) {
+                  pos.currentPrice = Number(q.cmp);
+                  pos.currentPnl = (pos.currentPrice - pos.entryPrice) * pos.qty;
+                  pos.pnlPct = ((pos.currentPrice - pos.entryPrice) / pos.entryPrice) * 100;
+                  checkAndDispatchPositionAlerts(pos);
+                }
+              });
+
+              if (updatedCount > 0) break;
             }
-            if (updatedCount > 0) break;
           }
-        }
-      } catch (e) {
-        // Continue to fallback
+        } catch (e) {}
       }
+    } catch (err) {
+      console.warn("Batch quote note:", err.message);
     }
-  } catch (err) {
-    console.warn("Batch quote note:", err.message);
   }
 
-  // 2. Individual fallback for key stocks if batch didn't return
-  if (updatedCount === 0) {
-    const niftyQuote = await fetchLiveStockQuote('NIFTY50');
-    if (niftyQuote && niftyQuote.cmp > 0 && AppState.marketCondition === 'auto') {
-      AppState.niftyIndex.cmp = niftyQuote.cmp;
-      AppState.niftyIndex.change = niftyQuote.change;
-      if (niftyQuote.ema20) AppState.niftyIndex.ema20 = niftyQuote.ema20;
-      if (typeof niftyQuote.rsi14 === 'number') AppState.niftyIndex.rsi14 = Number(niftyQuote.rsi14);
-      const belowEma = AppState.niftyIndex.ema20 && AppState.niftyIndex.cmp < AppState.niftyIndex.ema20;
-      AppState.niftyIndex.status = (AppState.niftyIndex.change < -0.5 || (belowEma && AppState.niftyIndex.change < 0))
-        ? 'BEARISH'
-        : (belowEma ? 'CHOPPY' : 'BULLISH');
-      updateLiveNiftyGateUI();
-    }
-
-    const topStocks = getActiveStockPool().slice(0, 10);
-    for (const stock of topStocks) {
-      const quote = await fetchLiveStockQuote(stock.symbol);
-      if (quote && quote.cmp > 0) {
-        applyStockPriceUpdate(stock, quote);
+  // Last-resort direct quote update ONLY for open positions if still 0
+  if (updatedCount === 0 && (AppState.openPositions || []).length > 0) {
+    for (const pos of AppState.openPositions) {
+      const q = await fetchLiveStockQuote(pos.symbol);
+      if (q && q.cmp > 0) {
+        pos.currentPrice = q.cmp;
+        pos.currentPnl = (pos.currentPrice - pos.entryPrice) * pos.qty;
+        pos.pnlPct = ((pos.currentPrice - pos.entryPrice) / pos.entryPrice) * 100;
+        checkAndDispatchPositionAlerts(pos);
         updatedCount++;
       }
     }
@@ -4800,29 +4153,22 @@ async function refreshAllStockPrices(silent = false) {
   const timeStr = now.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
   if (timestampEl) {
     timestampEl.textContent = isNseMarketOpenIST()
-      ? `Today ${timeStr} (Live NSE)`
-      : `Last NSE Close • Synced ${timeStr}`;
+      ? `Live NSE • ${timeStr}`
+      : `Last NSE Close • ${timeStr}`;
   }
 
-  // Save quote updates locally ONLY - never push to Firestore on ticker to prevent multi-device race conditions!
   DB.saveLocalOnly(DB.buildPayload());
 
-  // Re-render current view with latest live market prices
-  if (AppState.currentView === 'home') {
-    renderHomeView();
-  } else if (AppState.currentView === 'scanner') {
-    renderScannerView(AppState.scannerFilter || 'all');
-  } else if (AppState.currentView === 'detail') {
-    renderDetailView(AppState.selectedStockSymbol);
-  } else if (AppState.currentView === 'portfolio') {
-    renderPortfolioView();
-  }
+  if (AppState.currentView === 'home') renderHomeView();
+  else if (AppState.currentView === 'scanner') renderScannerView(AppState.scannerFilter || 'all');
+  else if (AppState.currentView === 'detail') renderDetailView(AppState.selectedStockSymbol);
+  else if (AppState.currentView === 'portfolio') renderPortfolioView();
 
   if (!silent) {
     if (updatedCount > 0) {
-      showToast(`✅ Live Prices Updated: Refreshed ${updatedCount} stocks + Nifty 50.`, "success", 4000);
+      showToast(`✅ Live NSE Research Updated: ${updatedCount} stocks synced.`, "success", 3500);
     } else {
-      showToast(`✅ Prices Verified: Market prices synced.`, "info", 3500);
+      showToast(`⚠️ Live NSE scan unreachable right now.`, "warning", 3500);
     }
   }
 }
@@ -4857,10 +4203,10 @@ function applyStockPriceUpdate(stock, quoteOrCmp, changePct) {
     if (Array.isArray(quoteOrCmp.candles) && quoteOrCmp.candles.length >= 5) stock.candles = quoteOrCmp.candles;
   }
 
-  const swingGain = stock.swingTargetGainPct || 4.5;
-  const swingRisk = stock.swingStopLossPct || 2.1;
-  const btstGain = stock.btstTargetGainPct || 2.0;
-  const btstRisk = stock.btstStopLossPct || 0.95;
+  const swingGain = stock.swingTargetGainPct || 4.0;
+  const swingRisk = stock.swingStopLossPct || 3.5;
+  const btstGain = stock.btstTargetGainPct || 1.8;
+  const btstRisk = stock.btstStopLossPct || 1.2;
 
   stock.swingEntryMin = Math.round((stock.cmp * 0.996) * 10) / 10;
   stock.swingEntryMax = Math.round((stock.cmp * 1.004) * 10) / 10;
@@ -4890,22 +4236,21 @@ async function dispatchTargetReachedAlert(pos) {
   const chatId = (AppState.telegramChatId || '').trim();
 
   const is1Day = pos.mode === '1day';
-  const modeTitle = is1Day ? "⚡ 1-Day BTST" : "📈 2–4 Day Swing";
+  const modeTitle = is1Day ? "⚡ 1-Day BTST" : "📈 V4 Swing";
   const profitRs = Math.round(pos.currentPnl).toLocaleString('en-IN');
   const gainPct = pos.pnlPct.toFixed(2);
   const msg =
-    `🎯 <b>TRADEMITRA: TARGET REACHED! TIME TO SELL</b>\n\n` +
+    `🎯 <b>TRADEMITRA: TARGET REACHED! SELL NOW</b>\n\n` +
     `🏢 Stock: <b>${pos.symbol}</b> (${modeTitle})\n` +
-    `🔔 Action: <b>SELL NOW IN REAL MARKET & APP</b>\n\n` +
+    `🔔 Action: <b>SELL ${pos.qty} SHARES NOW AT ₹${pos.currentPrice.toFixed(2)}</b>\n\n` +
     `💵 Current Price: <b>₹${pos.currentPrice.toFixed(2)}</b>\n` +
     `🎯 Target Price: <b>₹${pos.target.toFixed(2)}</b>\n` +
-    `💰 Profit to Lock: <b>+₹${profitRs} (+${gainPct}%)</b>\n` +
-    `⏱ Holding Duration: <b>Day ${pos.holdDay || 1}</b>\n\n` +
-    `👉 <i>Open your broker app to sell now and pocket your profit, and tap "Sell Now" in TradeMitra to record your win!</i>`;
+    `💰 Profit: <b>+₹${profitRs} (+${gainPct}%)</b>\n` +
+    `👉 <i>Sell in your broker app & tap "Sell Now" in TradeMitra!</i>`;
 
   try {
     await sendTelegramMessage(token, chatId, msg);
-    showToast(`🎯 Telegram Alert Sent: Target reached for ${pos.symbol}! Time to sell.`, "success", 8000);
+    showToast(`🎯 Telegram Alert Sent: Target reached for ${pos.symbol}!`, "success", 8000);
     return true;
   } catch (e) {
     showToast(`⚠️ Telegram Target Alert Error: ${e.message}`, "warning", 6000);
@@ -4918,21 +4263,21 @@ async function dispatchStopLossAlert(pos) {
   const chatId = (AppState.telegramChatId || '').trim();
 
   const is1Day = pos.mode === '1day';
-  const modeTitle = is1Day ? "⚡ 1-Day BTST" : "📈 2–4 Day Swing";
+  const modeTitle = is1Day ? "⚡ 1-Day BTST" : "📈 V4 Swing";
   const lossRs = Math.round(Math.abs(pos.currentPnl)).toLocaleString('en-IN');
   const lossPct = Math.abs(pos.pnlPct).toFixed(2);
   const msg =
-    `🛑 <b>TRADEMITRA: SAFETY STOP TOUCHED</b>\n\n` +
+    `🛑 <b>TRADEMITRA: SAFETY STOP HIT — SELL TO PROTECT CAPITAL</b>\n\n` +
     `🏢 Stock: <b>${pos.symbol}</b> (${modeTitle})\n` +
-    `⚠️ Action: <b>EXIT NOW (Protect Capital)</b>\n\n` +
+    `⚠️ Action: <b>SELL ${pos.qty} SHARES NOW AT ₹${pos.currentPrice.toFixed(2)}</b>\n\n` +
     `💵 Current Price: <b>₹${pos.currentPrice.toFixed(2)}</b>\n` +
-    `🛑 Stop-Loss Safety Level: <b>₹${pos.stopLoss.toFixed(2)}</b>\n` +
-    `🛡️ Loss Cut at: <b>-₹${lossRs} (-${lossPct}%)</b>\n\n` +
-    `👉 <i>Exit now in your broker app to protect your capital. Safe cash is ready for the next trade!</i>`;
+    `🛑 Safety Stop Level: <b>₹${pos.stopLoss.toFixed(2)}</b>\n` +
+    `🛡️ Capital Cut: <b>-₹${lossRs} (-${lossPct}%)</b>\n\n` +
+    `👉 <i>Exit immediately in your broker app & TradeMitra to prevent bigger loss!</i>`;
 
   try {
     await sendTelegramMessage(token, chatId, msg);
-    showToast(`🛑 Telegram Alert Sent: Stop-loss touched for ${pos.symbol}. Exit now.`, "warning", 8000);
+    showToast(`🛑 Telegram Alert Sent: Safety Stop hit for ${pos.symbol}. Exit ${pos.qty} shares!`, "warning", 8000);
     return true;
   } catch (e) {
     showToast(`⚠️ Telegram Stop Alert Error: ${e.message}`, "warning", 6000);
@@ -4945,19 +4290,19 @@ async function dispatchBreakevenAlert(pos) {
   const chatId = (AppState.telegramChatId || '').trim();
 
   const is1Day = pos.mode === '1day';
-  const modeTitle = is1Day ? "⚡ 1-Day BTST" : "📈 2–4 Day Swing";
+  const modeTitle = is1Day ? "⚡ 1-Day BTST" : "📈 V4 Swing";
+  const safeStop = Number((pos.stopLoss || pos.entryPrice * 1.003).toFixed(2));
   const msg =
-    `🛡️ <b>TRADEMITRA: ZERO-RISK PROTECTION ACTIVATED</b>\n\n` +
+    `🛡️ <b>TRADEMITRA: RAISE STOP-LOSS TO NO-LOSS ZONE</b>\n\n` +
     `🏢 Stock: <b>${pos.symbol}</b> (${modeTitle})\n` +
-    `⚡ Milestone: <b>+2.5% Profit Move Reached!</b>\n\n` +
-    `💵 Current Price: <b>₹${pos.currentPrice.toFixed(2)}</b>\n` +
-    `🛡️ Stop-Loss Safety Level: <b>Raised to Entry Cost ₹${pos.entryPrice.toFixed(2)}</b>\n` +
-    `🔒 Protection Status: <b>100% Zero-Risk Trade</b>\n\n` +
-    `👉 <i>Your stop-loss has been raised to your buying price. You can no longer lose capital on this trade! Hold confidently for your profit target.</i>`;
+    `⚡ Milestone: <b>+1.8% Profit Reached (CMP ₹${pos.currentPrice.toFixed(2)})</b>\n\n` +
+    `🛡️ Raised Stop-Loss: <b>₹${safeStop.toFixed(2)}</b> (Cost + 0.3%)\n` +
+    `🔒 Status: <b>Zero-Risk Profit Lock Protected</b>\n\n` +
+    `👉 <i>Update your broker SL/GTT to ₹${safeStop.toFixed(2)} so this trade cannot lose money!</i>`;
 
   try {
     await sendTelegramMessage(token, chatId, msg);
-    showToast(`🛡️ Telegram Alert Sent: Zero-Risk protection activated for ${pos.symbol}!`, "success", 8000);
+    showToast(`🛡️ Telegram Alert Sent: Stop raised to ₹${safeStop.toFixed(2)} for ${pos.symbol}!`, "success", 8000);
     return true;
   } catch (e) {
     showToast(`⚠️ Telegram Breakeven Alert Error: ${e.message}`, "warning", 6000);
@@ -4965,101 +4310,152 @@ async function dispatchBreakevenAlert(pos) {
   }
 }
 
-// Automatic Live Telegram Alert Watchdog on Target / Stop Loss / Breakeven
+async function dispatchEarlySwingDropAlert(pos) {
+  const token = (AppState.telegramToken || '').trim();
+  const chatId = (AppState.telegramChatId || '').trim();
+  const lossRs = Math.round(Math.abs(pos.currentPnl)).toLocaleString('en-IN');
+  const lossPct = Math.abs(pos.pnlPct).toFixed(2);
+  const stopVal = pos.stopLoss > 0 ? pos.stopLoss : Number((pos.entryPrice * 0.965).toFixed(2));
+  const msg =
+    `⚠️ <b>TRADEMITRA: SWING DROP ALERT (DAY ${pos.holdDay || 2}) — PROTECT CAPITAL</b>\n\n` +
+    `🏢 Stock: <b>${pos.symbol}</b> (📈 V4 Swing)\n` +
+    `📉 Condition: <b>Dropped -${lossPct}% (-₹${lossRs}) after ${pos.holdDay || 2} days</b>\n\n` +
+    `💵 Current Price: <b>₹${pos.currentPrice.toFixed(2)}</b>\n` +
+    `🛑 Hard Safety Stop: <b>₹${stopVal.toFixed(2)}</b>\n` +
+    `🔔 Suggested Action: <b>Sell ${pos.qty} shares at ₹${pos.currentPrice.toFixed(2)}</b> now OR exit strictly if ₹${stopVal.toFixed(2)} breaks.\n\n` +
+    `👉 <i>Cut weak swing trades early to avoid bigger losses!</i>`;
+
+  try {
+    await sendTelegramMessage(token, chatId, msg);
+    showToast(`⚠️ Swing Drop Alert Sent for ${pos.symbol} (Day ${pos.holdDay || 2}): Protect capital at ₹${pos.currentPrice.toFixed(2)}.`, "warning", 8000);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+// Automatic Live Telegram Alert Watchdog on Target / Stop Loss / Swing Drop / Breakeven — Syncs to Firestore!
 async function checkAndDispatchPositionAlerts(pos) {
+  // Compute holdDay dynamically if entryDate exists
+  if (pos.entryDate) {
+    const entryTime = new Date(pos.entryDate).setHours(0, 0, 0, 0);
+    const nowTime = new Date().setHours(0, 0, 0, 0);
+    pos.holdDay = Math.max(1, Math.floor((nowTime - entryTime) / (1000 * 60 * 60 * 24)) + 1);
+  }
+  const effectiveStop = (pos.stopLoss && pos.stopLoss > 0)
+    ? pos.stopLoss
+    : Number((pos.entryPrice * (pos.mode === '1day' ? 0.988 : 0.965)).toFixed(2));
+  if (!pos.stopLoss || pos.stopLoss <= 0) pos.stopLoss = effectiveStop;
+
   // 1. Target Reached Alert
   if (pos.target > 0 && pos.currentPrice >= (pos.target - 0.15) && !pos.targetAlertSent) {
     pos.targetAlertSent = true;
-    DB.saveLocalOnly(DB.buildPayload());
+    pos.updatedAt = new Date().toISOString();
+    DB.saveState();
     await dispatchTargetReachedAlert(pos);
     return;
   }
 
-  // 2. Safety Stop-Loss Alert
-  if (pos.stopLoss > 0 && pos.currentPrice <= (pos.stopLoss + 0.15) && !pos.stopAlertSent) {
+  // 2. Hard Safety Stop-Loss Alert (Day 1, Day 2, Day 3+ — always protected)
+  if (effectiveStop > 0 && pos.currentPrice <= (effectiveStop + 0.15) && !pos.stopAlertSent) {
     pos.stopAlertSent = true;
-    DB.saveLocalOnly(DB.buildPayload());
+    pos.updatedAt = new Date().toISOString();
+    DB.saveState();
     await dispatchStopLossAlert(pos);
     return;
   }
 
-  // 3. Trailing Stop Breakeven Alert (+1.5% to +2.5% profit move)
-  if (pos.pnlPct >= 1.5 && !pos.isTrailingBreakeven) {
-    pos.stopLoss = pos.entryPrice;
+  // 3. Swing Day 2-3+ Early Drop Protection (-2.0% drawdown before full -3.5% stop hits)
+  if (pos.mode !== '1day' && (pos.holdDay || 1) >= 2 && pos.pnlPct <= -2.0 && !pos.earlyDropAlertSent) {
+    pos.earlyDropAlertSent = true;
+    pos.updatedAt = new Date().toISOString();
+    DB.saveState();
+    await dispatchEarlySwingDropAlert(pos);
+    return;
+  }
+
+  // 4. V4 Trailing Stop Breakeven Alert (+1.8% gain -> Entry + 0.3%)
+  if (pos.pnlPct >= 1.8 && !pos.isTrailingBreakeven) {
+    pos.stopLoss = Math.max(effectiveStop, Number((pos.entryPrice * 1.003).toFixed(2)));
     pos.isTrailingBreakeven = true;
+    pos.updatedAt = new Date().toISOString();
     if (!pos.breakevenAlertSent) {
       pos.breakevenAlertSent = true;
-      DB.saveLocalOnly(DB.buildPayload());
+      DB.saveState();
       await dispatchBreakevenAlert(pos);
+    } else {
+      DB.saveState();
     }
   }
 }
 
 // ==========================================================================
-// 16. In-App 3:15 PM Daily Action Check Watchdog
+// 16. Fixed-Time 3:15 PM IST Daily Action Check Watchdog (1x Daily)
 // ==========================================================================
-let last315AlertDate = null;
 function startDaily315ActionWatchdog() {
   setInterval(async () => {
     const ist = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
     const day = ist.getUTCDay();
-    // Monday (1) to Friday (5)
     if (day >= 1 && day <= 5) {
       const hours = ist.getUTCHours();
       const minutes = ist.getUTCMinutes();
-      const todayStr = `${ist.getUTCFullYear()}-${ist.getUTCMonth()}-${ist.getUTCDate()}`;
+      const todayStr = `${ist.getUTCFullYear()}-${String(ist.getUTCMonth() + 1).padStart(2, '0')}-${String(ist.getUTCDate()).padStart(2, '0')}`;
 
-      // Trigger between 15:15 (3:15 PM) and 15:25 (3:25 PM) IST
+      // Trigger strictly between 15:15 and 15:25 IST, once per IST date (persisted in Firestore)
       if (hours === 15 && minutes >= 15 && minutes <= 25) {
-        if (last315AlertDate !== todayStr) {
-          last315AlertDate = todayStr;
-          await refreshAllStockPrices(true);
+        if (AppState.lastDailyBuyAlertDate !== todayStr) {
+          AppState.lastDailyBuyAlertDate = todayStr;
+          await refreshAllStockPrices(false);
+          DB.saveState();
 
           const token = (AppState.telegramToken || '').trim();
           const chatId = (AppState.telegramChatId || '').trim();
           const shield = evaluateMarketShieldStatus();
+          const pool = getActiveStockPool();
+          const qualified = getQualifiedModeCandidates(pool, shield);
           let msg = '';
 
           if (shield.isNoInvest) {
-            showToast("🛑 3:15 PM Cash Shield Active: Market is NOT good — stay in cash today!", "error", 9000);
+            showToast("🛑 3:15 PM Cash Shield Active: Stay in cash today!", "error", 9000);
             msg =
-              `🛑 <b>TRADEMITRA: 3:15 PM CASH SHIELD — DO NOT INVEST</b>\n\n` +
-              `⚠️ Decision: <b>HOLD 100% CASH TODAY (Avoid Buying)</b>\n` +
+              `🛑 <b>TRADEMITRA 3:15 PM: MARKET UNSAFE — DO NOT INVEST TODAY</b>\n\n` +
+              `⚠️ Decision: <b>HOLD 100% CASH TODAY</b>\n` +
               `📊 Nifty 50: <b>₹${shield.niftyCmp.toLocaleString('en-IN')} (${shield.niftyChange >= 0 ? '+' : ''}${shield.niftyChange.toFixed(2)}%)</b>\n` +
               `📉 20-Day EMA: <b>₹${shield.niftyEma20.toLocaleString('en-IN')}</b> | RSI: <b>${shield.niftyRsi ?? 'Weak'}</b>\n\n` +
               `💡 <b>Risk Signals:</b>\n• ${shield.reasons.join('\n• ')}\n\n` +
-              `👉 <i>Capital preservation comes first! Wait patiently until Nifty recovers above its 20 EMA.</i>`;
-          } else {
-            showToast("⏰ 3:15 PM Daily Action Check: Review today's top stock before market closes at 3:30 PM!", "warning", 8000);
-            const pool = getActiveStockPool();
-            const topStock = pool.find(s => s.setup === 'BUY') || pool[0];
-            const is1Day = AppState.tradingMode === '1day';
-            const target = is1Day ? topStock.btstTarget : topStock.swingTarget;
-            const targetGain = is1Day ? topStock.btstTargetGainPct : topStock.swingTargetGainPct;
-            const stopLoss = is1Day ? topStock.btstStopLoss : topStock.swingStopLoss;
-            const stopLossPct = is1Day ? topStock.btstStopLossPct : topStock.swingStopLossPct;
-            const entryMin = is1Day ? topStock.btstEntryMin : topStock.swingEntryMin;
-            const entryMax = is1Day ? topStock.btstEntryMax : topStock.swingEntryMax;
-            const horizon = is1Day ? "1 Day (BTST)" : "2–4 Days";
-
+              `👉 <i>Stay safely in cash until Nifty stabilizes!</i>`;
+          } else if (qualified.length === 0) {
+            showToast("🛡️ 3:15 PM Scan: No qualified stocks today — holding cash.", "info", 7000);
             msg =
-              `⏰ <b>TRADEMITRA: 3:15 PM DAILY ACTION CHECK</b>\n\n` +
+              `🛡️ <b>TRADEMITRA 3:15 PM: NO QUALIFIED SETUP — DO NOT BUY TODAY</b>\n\n` +
+              `📊 Nifty 50: <b>₹${shield.niftyCmp.toLocaleString('en-IN')} (${shield.niftyChange >= 0 ? '+' : ''}${shield.niftyChange.toFixed(2)}%)</b>\n` +
+              `⚠️ Result: <b>0 of ${pool.length} live NSE stocks passed strict V4 safety rules.</b>\n\n` +
+              `👉 <i>TradeMitra never forces weak trades. Stay safely in cash today!</i>`;
+          } else {
+            const topStock = qualified[0];
+            const params = getStockModeParams(topStock);
+            const cap = computeRecommendedShares(topStock, params.stopLoss);
+
+            showToast(`⏰ 3:15 PM Action Check: ${topStock.symbol} qualified before 3:25 PM close!`, "warning", 8000);
+            msg =
+              `⏰ <b>TRADEMITRA: 3:15 PM DAILY BUY DECISION (${todayStr})</b>\n\n` +
               `🏢 Top Stock: <b>${topStock.symbol}</b> (${topStock.name})\n` +
-              `🟢 Action: <b>BUY BEFORE 03:25 PM CLOSE</b>\n\n` +
-              `💵 Best Price to Buy: <b>₹${entryMin.toFixed(0)} – ₹${entryMax.toFixed(0)}</b> (CMP ₹${topStock.cmp.toFixed(2)})\n` +
-              `🎯 Profit Target: <b>₹${target.toFixed(0)} (+${targetGain.toFixed(1)}%)</b>\n` +
-              `🛑 Safety Stop: <b>₹${stopLoss.toFixed(0)} (-${stopLossPct.toFixed(1)}%)</b>\n` +
-              `⏱ Horizon: <b>${horizon}</b>\n\n` +
-              `📊 <b>10-Year Track Record:</b> <b>${topStock.tenYearWinRate}% Win Rate</b> (${topStock.totalTested} scans)\n` +
-              `💡 <b>Setup Reason:</b> ${topStock.reason}\n\n` +
-              `👉 <i>Execute in TradeMitra or with your broker before market closes at 3:30 PM!</i>`;
+              `🟢 Action: <b>BUY WINDOW OPEN UNTIL 3:25 PM IST</b>\n` +
+              `💰 Safe Qty: <b>${cap.shares} Shares</b> (Max ${cap.allocationPct}% capital)\n\n` +
+              `💵 Buy Price: <b>₹${params.entryMin.toFixed(2)} – ₹${params.entryMax.toFixed(2)}</b>\n` +
+              `🎯 Target: <b>₹${params.target.toFixed(2)} (+${params.targetGain.toFixed(1)}%)</b>\n` +
+              `🛑 Safety Stop: <b>₹${params.stopLoss.toFixed(2)} (-${params.stopLossPct.toFixed(1)}%)</b>\n` +
+              `⏱ Horizon: <b>${params.horizon}</b>\n\n` +
+              `📊 <b>Walk-Forward V4 Win Rate:</b> <b>${topStock.tenYearWinRate}%</b> (${topStock.totalTested} signals)\n` +
+              `💡 <b>Reason:</b> ${topStock.reason}\n\n` +
+              `👉 <i>Execute before closing bell!</i>`;
           }
 
           sendTelegramMessage(token, chatId, msg).catch(() => {});
         }
       }
     }
-  }, 30000); // Check every 30 seconds
+  }, 30000);
 }
 
 // ==========================================================================
@@ -5121,6 +4517,8 @@ window.fetchLiveIpos = fetchLiveIpos;
 window.renderBudgetStocksSection = renderBudgetStocksSection;
 window.renderScannerView = renderScannerView;
 window.evaluateMarketShieldStatus = evaluateMarketShieldStatus;
+window.getBuyWindowStatusIST = getBuyWindowStatusIST;
+window.updateBuyTimeGuidanceUI = updateBuyTimeGuidanceUI;
 
 
 

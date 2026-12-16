@@ -31,7 +31,7 @@ function calcRsi(closes, period = 14) {
 export async function onRequestGet(context) {
   const url = new URL(context.request.url);
   const rawSymbol = context.params?.symbol || url.searchParams.get('symbol') || 'ICICIBANK';
-  const symbol = rawSymbol.toUpperCase().replace(/[^A-Z0-9^]/g, '');
+  const symbol = rawSymbol.toUpperCase().replace(/[^A-Z0-9^&]/g, '');
 
   if (!symbol) {
     return new Response(JSON.stringify({ error: 'Missing symbol' }), {
@@ -43,7 +43,7 @@ export async function onRequestGet(context) {
     });
   }
 
-  const yahooTicker = (symbol === 'NIFTY50' || symbol === 'NSEI' || symbol === '^NSEI') ? '%5ENSEI' : `${symbol}.NS`;
+  const yahooTicker = (symbol === 'NIFTY50' || symbol === 'NSEI' || symbol === '^NSEI') ? '%5ENSEI' : encodeURIComponent(`${symbol}.NS`);
   const targetUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${yahooTicker}?range=3mo&interval=1d`;
 
   try {

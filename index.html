@@ -12,7 +12,7 @@
   <script>
     // Automatic PWA Cache Buster: Clears obsolete caches on all devices & PWAs immediately
     (function() {
-      const BUILD_ID = '20261030_v15';
+      const BUILD_ID = '20261216_v21';
       if (localStorage.getItem('tm_build_version') !== BUILD_ID) {
         localStorage.setItem('tm_build_version', BUILD_ID);
         if ('caches' in window) {
@@ -31,7 +31,7 @@
   <title>TradeMitra — Simple Indian Stock Research & Daily Gain</title>
 
   <link rel="manifest" href="manifest.json">
-  <link rel="stylesheet" href="app.css?v=20261205_v20">
+  <link rel="stylesheet" href="app.css?v=20261216_v21">
   <!-- TradingView Lightweight Charts Standalone CDN -->
   <script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
 </head>
@@ -97,12 +97,12 @@
          ======================================================== -->
     <section id="view-home" class="view-section active">
 
-      <!-- 3:15 PM Daily Alarm Routine Banner -->
+      <!-- Live IST Buy-Window Advisor Banner -->
       <div class="alarm-banner" id="daily-alarm-banner">
         <div class="alarm-banner-left">
-          <span class="alarm-time-pill">⏰ 3:15 PM Daily Action Check</span>
-          <span class="alarm-banner-text">
-            Stock market closes at 3:30 PM. Buy today's top stock before 3:25 PM!
+          <span class="alarm-time-pill" id="buy-window-headline">⏰ Wait Until 3:10 PM – 3:25 PM IST to Buy</span>
+          <span class="alarm-banner-text" id="buy-window-subtext">
+            Telegram sends your daily Buy / No-Buy alert once at 3:15 PM IST; Safety Stop &amp; Target exits alert live all day.
           </span>
         </div>
         <span id="market-countdown-pill" class="alarm-status-pill">
@@ -110,15 +110,15 @@
         </span>
       </div>
 
-      <!-- Trading Frequency Mode Switcher (1-Day BTST vs 2-5 Day Swing) -->
+      <!-- Trading Frequency Mode Switcher (1-Day BTST vs V4 Swing) -->
       <div class="mode-switcher-container">
         <button class="mode-btn mode-btst" id="btn-mode-1day" onclick="setTradingMode('1day')">
-          <span>⚡ Buy Today, Sell Tomorrow</span>
-          <span style="font-size: 0.7rem; opacity: 0.85;">(+1.5% to +2.5% Quick Profit)</span>
+          <span>⚡ 1-Day BTST Momentum</span>
+          <span style="font-size: 0.7rem; opacity: 0.85;">(+1.8% Target / -1.2% Stop)</span>
         </button>
         <button class="mode-btn active" id="btn-mode-swing" onclick="setTradingMode('swing')">
-          <span>📈 Hold for 2 to 4 Days</span>
-          <span style="font-size: 0.7rem; opacity: 0.85;">(+4.5% to +6.5% Bigger Profit)</span>
+          <span>📈 V4 Uptrend Swing (2–10 Days)</span>
+          <span style="font-size: 0.7rem; opacity: 0.85;">(+4.0% Target / Trail @ +1.8%)</span>
         </button>
       </div>
 
@@ -221,17 +221,9 @@
         <!-- Rendered dynamically by app.js -->
       </div>
 
-      <!-- Quick Scan Status Bar -->
-      <div class="card rescan-card" id="rescan-banner">
-        <div class="rescan-info">
-          <span>Last price update: <strong id="rescan-timestamp" style="color: var(--text-main);">Today 15:15 IST</strong></span>
-          <span class="rescan-dot">•</span>
-          <span>Tested with: <strong style="color: var(--text-main);">15 Years Market Data</strong></span>
-        </div>
-        <button class="btn btn-outline" id="btn-manual-rescan">
-          <span id="btn-rescan-icon">↻</span>
-          <span id="btn-rescan-text">Refresh Prices Now</span>
-        </button>
+      <!-- Compact Sync Timestamp Footer -->
+      <div style="text-align: center; font-size: 0.75rem; color: var(--text-dim); margin-top: 0.75rem;">
+        Last live NSE sync: <strong id="rescan-timestamp" style="color: var(--text-muted);">Syncing...</strong>
       </div>
 
     </section>
@@ -242,26 +234,20 @@
     <section id="view-scanner" class="view-section">
       <div class="section-header">
         <div>
-          <h2 class="section-title">Top Recommended Stocks &amp; Watchlist</h2>
-          <span style="font-size: 0.8rem; color: var(--text-muted);">Top 50 Big Companies &amp; Fast-Growing Midcaps (70%+ Win Rate)</span>
+          <h2 class="section-title">Live NSE Research &amp; Scanner</h2>
+          <span style="font-size: 0.8rem; color: var(--text-muted);">Live 200-EMA Uptrend, Relative Strength &amp; V4 Pullback Filter</span>
         </div>
-        <span class="badge badge-buy" id="scanner-stock-count-badge">16 Stocks Tracked</span>
+        <span class="badge badge-buy" id="scanner-stock-count-badge">Scanning...</span>
       </div>
 
-      <!-- Institutional Market Regime & Nifty Gate Card -->
-      <div class="card" id="nifty-gate-card" style="margin-bottom: 0.85rem; border: 1px solid rgba(16, 185, 129, 0.35); background: linear-gradient(135deg, rgba(16, 185, 129, 0.08), rgba(14, 165, 233, 0.05)), var(--bg-surface);">
-        <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.4rem;">
-          <div style="display: flex; align-items: center; gap: 8px;">
-            <span style="font-size: 1.15rem;">🧭</span>
-            <div>
-              <span style="font-size: 0.72rem; color: var(--text-dim); text-transform: uppercase; font-weight: 700; letter-spacing: 0.5px;">Overall Market Safety Status</span>
-              <div style="font-weight: 800; font-size: 0.95rem; color: var(--text-main);" id="nifty-index-display">NIFTY 50: ₹24,850.40 (+0.45%)</div>
-            </div>
-          </div>
-          <span class="badge badge-buy" id="nifty-gate-pill">🟢 SAFE MARKET: Good Time to Buy</span>
+      <!-- Compact Nifty Gate Strip -->
+      <div class="card" id="nifty-gate-card" style="margin-bottom: 0.85rem; padding: 0.75rem 1rem; border: 1px solid rgba(16, 185, 129, 0.35); background: var(--bg-surface);">
+        <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.25rem;">
+          <div style="font-weight: 800; font-size: 0.92rem; color: var(--text-main);" id="nifty-index-display">NIFTY 50: Loading...</div>
+          <span class="badge badge-buy" id="nifty-gate-pill">Checking Market...</span>
         </div>
-        <p style="font-size: 0.8rem; color: var(--text-muted); margin: 0; line-height: 1.45;" id="nifty-gate-desc">
-          Nifty 50 is trading in a healthy uptrend. Broad market conditions are positive. All approved stocks have a verified 10-year track record.
+        <p style="font-size: 0.78rem; color: var(--text-muted); margin: 0;" id="nifty-gate-desc">
+          Live market trend and relative-strength filters update automatically.
         </p>
       </div>
 
@@ -269,7 +255,7 @@
       <div id="scanner-crash-banner" class="scanner-crash-banner" style="display: none;">
         <div>
           <strong>🛑 CASH SHIELD ACTIVE — DO NOT INVEST FOR NOW:</strong>
-          <span>Market breadth &amp; Nifty trend are weak right now. Avoid fresh swing buys until Nifty stabilizes above its 20 EMA.</span>
+          <span>Market breadth &amp; Nifty trend are weak right now. Avoid fresh buys until Nifty stabilizes above its 20 EMA.</span>
         </div>
       </div>
 
@@ -280,7 +266,7 @@
             <circle cx="11" cy="11" r="8"></circle>
             <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
           </svg>
-          <input type="text" class="stock-search-input" id="stock-search-input" placeholder="Search any stock (e.g. TRENT, ZOMATO, TATA POWER, HAL)..." autocomplete="off">
+          <input type="text" class="stock-search-input" id="stock-search-input" placeholder="Search any NSE stock (e.g. RELIANCE, ETERNAL, BANKBARODA, HAL)..." autocomplete="off">
           <button type="button" class="btn-clear-search" id="btn-clear-search" style="display: none;" title="Clear search">&times;</button>
         </div>
         <div id="custom-stock-action-box" style="display: none; margin-top: 8px;">
@@ -290,12 +276,12 @@
 
       <!-- Filter Chips -->
       <div class="filter-bar">
-        <button class="filter-chip active" data-filter="all">All Stocks</button>
-        <button class="filter-chip" data-filter="setups">⭐ Ready to Buy Today</button>
-        <button class="filter-chip" data-filter="budget">💡 Budget (&lt; ₹500)</button>
-        <button class="filter-chip" data-filter="midcaps">🚀 Fast-Growing Companies</button>
-        <button class="filter-chip" data-filter="nifty50">🏢 Top 50 Big Companies</button>
-        <button class="filter-chip" data-filter="holding">In My Practice Portfolio</button>
+        <button class="filter-chip active" data-filter="all">All Live</button>
+        <button class="filter-chip" data-filter="setups">⭐ Qualified Setups</button>
+        <button class="filter-chip" data-filter="budget">💡 Under ₹500</button>
+        <button class="filter-chip" data-filter="midcaps">🚀 Midcaps</button>
+        <button class="filter-chip" data-filter="nifty50">🏢 Nifty 50</button>
+        <button class="filter-chip" data-filter="holding">In Portfolio</button>
       </div>
 
       <!-- Scanner Table -->
@@ -305,10 +291,10 @@
             <thead>
               <tr>
                 <th>Company</th>
-                <th>Current Price</th>
-                <th>Buying Activity</th>
-                <th>10-Year Win Rate</th>
-                <th>Safety Rating</th>
+                <th>Live Price</th>
+                <th>Strength &amp; Dip</th>
+                <th>V4 Win Rate</th>
+                <th>Status</th>
                 <th style="text-align: right;">Action</th>
               </tr>
             </thead>
@@ -355,35 +341,40 @@
         </div>
       </div>
 
-      <!-- 10-15 Year Historical Proof Card -->
+      <!-- Buy-Time Advisory Strip -->
+      <div id="detail-buy-time-hint" style="background: rgba(14, 165, 233, 0.1); border: 1px solid rgba(14, 165, 233, 0.3); border-radius: var(--radius-sm); padding: 0.6rem 0.9rem; font-size: 0.8rem; color: var(--text-main); margin-bottom: 1rem;">
+        ⏰ Best Buy Time: 3:10 PM – 3:25 PM IST
+      </div>
+
+      <!-- Walk-Forward V4 Research Proof Card -->
       <div class="proof-card">
-        <h3 style="font-size: 1.05rem; font-weight: 700; margin-bottom: 0.5rem; color: var(--text-main);">
-          📊 10–15 Year Real Track Record
+        <h3 style="font-size: 1.05rem; font-weight: 700; margin-bottom: 0.35rem; color: var(--text-main);">
+          📊 Live V4 Walk-Forward Research
         </h3>
-        <p style="font-size: 0.82rem; color: var(--text-muted); margin-bottom: 1rem;">
-          This pattern was tested across 15 years of daily market data (2011–2026). Only stocks exceeding 70% win rate qualify.
+        <p style="font-size: 0.8rem; color: var(--text-muted); margin-bottom: 0.85rem;">
+          Computed live from NSE daily bars with breakeven trail (+1.8% &rarr; Cost+0.3%) and 5-SMA profit lock.
         </p>
 
         <div class="trade-specs-grid" style="margin-bottom: 1rem;">
           <div class="spec-box">
-            <div class="spec-label">Total Past Trades</div>
-            <div class="spec-value" id="proof-total">142 Trades</div>
-            <div class="spec-sub">15 Year Data</div>
+            <div class="spec-label">Past Signals</div>
+            <div class="spec-value" id="proof-total">--</div>
+            <div class="spec-sub">Walk-Forward</div>
           </div>
           <div class="spec-box">
             <div class="spec-label">Historical Win Rate</div>
-            <div class="spec-value profit" id="proof-winrate">78.4%</div>
-            <div class="spec-sub profit">111 Wins / 31 Losses</div>
+            <div class="spec-value profit" id="proof-winrate">--</div>
+            <div class="spec-sub profit">Net of Fees</div>
           </div>
           <div class="spec-box">
             <div class="spec-label">Average Profit</div>
-            <div class="spec-value profit" id="proof-avggain">+4.65%</div>
-            <div class="spec-sub">Within 3.2 Days</div>
+            <div class="spec-value profit" id="proof-avggain">--</div>
+            <div class="spec-sub">Trailing Lock</div>
           </div>
           <div class="spec-box">
             <div class="spec-label">Average Loss</div>
-            <div class="spec-value loss" id="proof-avgloss">-1.85%</div>
-            <div class="spec-sub">Strict Stop Hit</div>
+            <div class="spec-value loss" id="proof-avgloss">--</div>
+            <div class="spec-sub">Safety Stop</div>
           </div>
         </div>
 
@@ -407,53 +398,36 @@
     </section>
 
     <!-- ========================================================
-         VIEW 4: PAPER PORTFOLIO & 2-3 MONTH TRIAL JOURNAL
+         VIEW 4: PAPER PORTFOLIO & TRADE DIARY
          ======================================================== -->
     <section id="view-portfolio" class="view-section">
-      <!-- 2-3 Month Trial Scorecard -->
+      <!-- Realized Performance Scorecard -->
       <div class="card" style="background: linear-gradient(135deg, rgba(14, 165, 233, 0.1), rgba(16, 185, 129, 0.08)), var(--bg-surface); border: 1px solid rgba(14, 165, 233, 0.3);">
         <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.75rem;">
-          <h2 style="font-size: 1.1rem; font-weight: 700;">2–3 Month Practice Diary</h2>
-          <span class="badge badge-buy" id="trial-day-badge">Day 1 of 90</span>
-        </div>
-        <p style="font-size: 0.82rem; color: var(--text-muted); margin-bottom: 0.75rem;">
-          Test this strategy with zero risk using practice money for 2–3 months. Verify your win rate before putting real savings at risk.
-        </p>
-
-        <!-- Monthly Passive Income Goal Thermometer -->
-        <div class="goal-meter-container">
-          <div style="display: flex; justify-content: space-between; font-size: 0.82rem;">
-            <span>🎯 Monthly Extra Income Goal: <strong>₹15,000 / Month</strong></span>
-            <span style="color: var(--profit); font-weight: 700;" id="goal-progress-text">₹0 Pocketed (0.0%)</span>
-          </div>
-          <div class="goal-meter-track">
-            <div class="goal-meter-fill" id="goal-meter-fill" style="width: 0%;"></div>
-          </div>
-          <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 4px;" id="goal-everyday-value">
-            💡 <strong>Ready for Practice:</strong> Your first trade will start recording profits and milestones towards your ₹15,000 monthly goal.
-          </div>
+          <h2 style="font-size: 1.1rem; font-weight: 700;">Profit Diary &amp; Performance</h2>
+          <span class="badge badge-buy">Live Cloud Synced</span>
         </div>
 
-        <div class="stats-grid" style="margin-top: 1rem; margin-bottom: 0;">
+        <div class="stats-grid" style="margin-top: 0.25rem; margin-bottom: 0;">
           <div class="stat-card">
-            <div class="stat-label">Practice Trades Taken</div>
+            <div class="stat-label">Closed Trades</div>
             <div class="stat-value" id="journal-trade-count">0 Trades</div>
-            <div class="stat-trend up">Goal: 25+ Trades</div>
+            <div class="stat-trend up">Recorded History</div>
           </div>
           <div class="stat-card">
             <div class="stat-label">My Win Rate</div>
             <div class="stat-value profit" id="journal-win-rate">0%</div>
-            <div class="stat-trend up">Target: &gt;70%</div>
+            <div class="stat-trend up">Closed Wins %</div>
           </div>
           <div class="stat-card">
-            <div class="stat-label">Total Profit Made</div>
+            <div class="stat-label">Total Net Profit</div>
             <div class="stat-value profit" id="journal-net-profit">₹0</div>
             <div class="stat-trend" id="journal-net-trend">Ready to Start</div>
           </div>
           <div class="stat-card">
-            <div class="stat-label">Win vs Loss Ratio</div>
+            <div class="stat-label">Profit Factor</div>
             <div class="stat-value" id="journal-profit-factor">0.00</div>
-            <div class="stat-trend">No Trades Yet</div>
+            <div class="stat-trend">Win vs Loss Ratio</div>
           </div>
         </div>
       </div>
@@ -466,10 +440,7 @@
             📲 Share on WhatsApp
           </button>
           <button class="btn btn-outline" id="btn-export-csv" style="width: auto; padding: 0.4rem 0.85rem; font-size: 0.78rem;">
-            📥 Download Excel / CSV
-          </button>
-          <button class="btn btn-outline" id="btn-reset-portfolio" style="width: auto; padding: 0.4rem 0.85rem; font-size: 0.78rem; color: var(--loss);">
-            ↺ Reset Account
+            📥 Export CSV
           </button>
         </div>
       </div>
@@ -524,23 +495,23 @@
         <button class="filter-chip" data-filter="avoid" onclick="filterIpoList('avoid')">🔴 Avoid</button>
       </div>
 
-      <!-- Golden Rules for IPO Investing Box -->
-      <div class="card" style="background: rgba(14, 165, 233, 0.06); border: 1px dashed var(--primary); padding: 1rem 1.25rem; margin-bottom: 1.25rem;">
-        <div style="font-weight: 700; color: var(--text-main); font-size: 0.9rem; margin-bottom: 0.5rem; display: flex; align-items: center; gap: 6px;">
-          <span>💡 3 Golden Rules for Retail IPO Investors:</span>
+      <!-- Collapsible Retail IPO Guide -->
+      <details class="card" style="background: rgba(14, 165, 233, 0.05); border: 1px dashed var(--primary); padding: 0.75rem 1rem; margin-bottom: 1rem;">
+        <summary style="cursor: pointer; font-weight: 700; color: var(--text-main); font-size: 0.85rem;">
+          💡 Retail IPO Rules (Cut-Off Price, Day 2/3 QIB Check &amp; Long-Term Strategy)
+        </summary>
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.65rem; font-size: 0.76rem; color: var(--text-muted); margin-top: 0.65rem;">
+          <div style="background: var(--bg-surface); padding: 0.6rem; border-radius: var(--radius-sm); border: var(--glass-border);">
+            <strong style="color: var(--primary);">1. Bid at Cut-Off Price:</strong> Tick 'Cut-Off Price' (Upper Band) in retail quota so your bid isn't skipped on oversubscription.
+          </div>
+          <div style="background: var(--bg-surface); padding: 0.6rem; border-radius: var(--radius-sm); border: var(--glass-border);">
+            <strong style="color: var(--primary);">2. Apply Day 2 or Day 3:</strong> Check Qualified Institutional Buyer (QIB) demand (&gt; 2x) before applying.
+          </div>
+          <div style="background: var(--bg-surface); padding: 0.6rem; border-radius: var(--radius-sm); border: var(--glass-border);">
+            <strong style="color: var(--primary);">3. Long-Term Rule:</strong> Focus on profitable businesses rather than short-term grey-market hype.
+          </div>
         </div>
-        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 0.75rem; font-size: 0.78rem; color: var(--text-muted);">
-          <div style="background: var(--bg-surface); padding: 0.65rem 0.85rem; border-radius: var(--radius-sm); border: var(--glass-border);">
-            <strong style="color: var(--primary);">1. Always Bid at Cut-Off Price:</strong> In retail quota, always tick 'Cut-Off Price' (Upper Price Band). If you bid lower, your application is automatically rejected if the IPO gets oversubscribed.
-          </div>
-          <div style="background: var(--bg-surface); padding: 0.65rem 0.85rem; border-radius: var(--radius-sm); border: var(--glass-border);">
-            <strong style="color: var(--primary);">2. Apply on Day 2 or Day 3:</strong> Never rush on Day 1. On Day 2/3, check Qualified Institutional Buyer (QIB) subscription. If big institutions bid &gt; 2x, retail investors have safety!
-          </div>
-          <div style="background: var(--bg-surface); padding: 0.65rem 0.85rem; border-radius: var(--radius-sm); border: var(--glass-border);">
-            <strong style="color: var(--primary);">3. Long-Term Holding Rule:</strong> For long-term wealth, buy companies with continuous profit growth, not loss-making hype. If GMP crashes, strong businesses still thrive!
-          </div>
-        </div>
-      </div>
+      </details>
 
       <!-- Container for Dynamic IPO Cards -->
       <div id="ipo-list-container" class="ipo-list-container">
@@ -629,15 +600,15 @@
             Receive automatic alerts directly on your phone at 3:15 PM before market closes (works even when the app is closed!).
           </p>
 
-          <!-- Help Guide on where to get Telegram Bot Token & Chat ID -->
-          <div style="background: rgba(14, 165, 233, 0.08); border: 1px solid rgba(14, 165, 233, 0.25); border-radius: var(--radius-sm); padding: 0.85rem; margin-bottom: 1rem; font-size: 0.78rem; color: var(--text-muted); line-height: 1.5;">
-            <strong style="color: var(--primary); display: block; margin-bottom: 4px; font-size: 0.82rem;">ℹ️ Where to get your Telegram Bot Token &amp; Chat ID (Takes 60 seconds):</strong>
-            <div>1. Open Telegram on your phone and search for <strong>@BotFather</strong>. Send <code>/newbot</code>, type a name (e.g. <em>MyTradeAlertsBot</em>), and copy the long <strong>HTTP API Token</strong> into the box below.</div>
-            <div style="margin-top: 4px;">2. Search for <strong>@userinfobot</strong> on Telegram and tap Start. It will immediately show your numeric <strong>Id</strong> (e.g. <em>987654321</em>). Copy it into Chat ID.</div>
-            <div style="margin-top: 6px; padding: 4px 8px; background: rgba(245, 158, 11, 0.12); border-radius: 4px; border: 1px solid rgba(245, 158, 11, 0.3); color: #f59e0b;">
-              ⚠️ <strong>IMPORTANT:</strong> Open the chat with your new bot in Telegram and tap <strong>START</strong>. Telegram blocks messages until you have tapped Start first.
+          <!-- Collapsible Setup Help -->
+          <details style="background: rgba(14, 165, 233, 0.08); border: 1px solid rgba(14, 165, 233, 0.25); border-radius: var(--radius-sm); padding: 0.65rem 0.85rem; margin-bottom: 0.85rem; font-size: 0.78rem; color: var(--text-muted);">
+            <summary style="cursor: pointer; color: var(--primary); font-weight: 700;">ℹ️ How to get Telegram Bot Token &amp; Chat ID</summary>
+            <div style="margin-top: 6px; line-height: 1.5;">
+              <div>1. Open Telegram &rarr; search <strong>@BotFather</strong> &rarr; send <code>/newbot</code> to get your Token.</div>
+              <div>2. Search <strong>@userinfobot</strong> &rarr; tap Start to copy your numeric Chat ID.</div>
+              <div style="margin-top: 4px; color: #f59e0b;">⚠️ Open your new bot chat and tap <strong>START</strong> once so it can message you.</div>
             </div>
-          </div>
+          </details>
 
           <div class="form-group">
             <label class="form-label">Telegram Bot Token</label>
@@ -710,16 +681,6 @@
           </span>
         </button>
         <div class="settings-accordion-body">
-          <p style="font-size: 0.82rem; color: var(--text-muted); margin-bottom: 0.75rem;">
-            Your trades are saved on your phone and automatically synced online using <strong>Google Firebase Firestore</strong> (100% Free).
-          </p>
-
-          <div style="background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.25); border-radius: var(--radius-sm); padding: 0.85rem; margin-bottom: 1rem; font-size: 0.78rem; color: var(--text-muted); line-height: 1.5;">
-            <strong style="color: var(--profit); display: block; margin-bottom: 4px; font-size: 0.82rem;">ℹ️ Do I need to set up anything?</strong>
-            <div>• <strong>No setup needed for 1 device:</strong> The app saves everything on your phone or laptop immediately without any account.</div>
-            <div style="margin-top: 4px;">• <strong>To sync Phone + Computer:</strong> Use your free Google Firebase Project ID below so both devices share the exact same portfolio.</div>
-          </div>
-
           <div id="cloud-permission-alert" style="display: none; background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.35); border-radius: var(--radius-sm); padding: 0.85rem; margin-bottom: 1rem; font-size: 0.78rem; color: #fca5a5; line-height: 1.5;">
             <strong style="display: block; margin-bottom: 4px; color: #f87171;">⚠️ Cloud Sync Paused (Firestore Permission Denied)</strong>
             Firebase Firestore returned <code>403 PERMISSION_DENIED</code> (Test Mode rules may have expired after 30 days). Your trades remain safely saved on this device via IndexedDB. To re-enable multi-device cloud sync, open <strong>Firebase Console → Firestore → Rules</strong> and allow access to <code>/marketNirav/{doc}</code>.
@@ -754,7 +715,7 @@
             <button class="btn btn-outline" id="btn-force-cloud-sync" style="flex: 1;">Sync Now</button>
           </div>
 
-          <!-- Manual Backup / Restore -->
+          <!-- Manual Backup / Restore / Reset -->
           <div class="btn-row-mobile-stack" style="border-top: var(--glass-border); padding-top: 0.85rem;">
             <button class="btn btn-outline" id="btn-download-backup" style="flex: 1; font-size: 0.8rem;">
               💾 Download Backup File
@@ -762,29 +723,11 @@
             <button class="btn btn-outline" id="btn-trigger-restore" style="flex: 1; font-size: 0.8rem;">
               📤 Restore from Backup
             </button>
+            <button class="btn btn-outline" id="btn-reset-portfolio" style="flex: 1; font-size: 0.8rem; color: var(--loss); border-color: rgba(239, 68, 68, 0.4);">
+              ↺ Reset Portfolio
+            </button>
             <input type="file" id="input-restore-file" accept=".json" style="display: none;">
           </div>
-        </div>
-      </div>
-
-      <!-- Section 6: Cloud Sync & Hosting (Collapsed by default) -->
-      <div class="card settings-accordion-card" id="sec-hosting">
-        <button type="button" class="settings-accordion-header" onclick="toggleSettingsAccordion('sec-hosting')">
-          <div class="settings-accordion-title">
-            <span class="settings-sec-icon">☁️</span>
-            <span>Cloud System Status</span>
-          </div>
-          <span class="settings-accordion-chevron">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="6 9 12 15 18 9"></polyline></svg>
-          </span>
-        </button>
-        <div class="settings-accordion-body" style="font-size: 0.82rem; color: var(--text-muted);">
-          <p>• Deployment: <strong>Cloudflare Pages Zero-Cost PWA + Edge Functions</strong></p>
-          <p>• Online Database: <strong>Google Firebase Firestore + Local IndexedDB</strong></p>
-          <p>• Live Stock Quotes: <strong>NSE Real-Time Quotes &amp; Market-Hours Auto-Ticker</strong></p>
-          <p>• Live IPO Feed: <strong>Live NSE India + Chittorgarh + IPOs.markets</strong></p>
-          <p>• Cloud Telegram Alerts: <strong>Daily 3:15 PM Cloud Action Check (Runs Without Opening App)</strong></p>
-          <p>• Monthly Cost: <strong>₹0 / $0 Forever</strong></p>
         </div>
       </div>
 
@@ -961,6 +904,6 @@
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 
   <!-- Application Logic -->
-  <script src="app.js?v=20261205_v20"></script>
+  <script src="app.js?v=20261216_v21"></script>
 </body>
 </html>

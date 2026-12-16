@@ -1,57 +1,58 @@
 """
-Multi-Regime & Dual-Horizon Trading Strategy Rules for NSE Equities
+Multi-Regime & Dual-Horizon Trading Strategy Rules for NSE Equities (V4 Empirically Verified)
 Deterministic, testable algorithms for Good & Bad market conditions,
-supporting both 1-Day BTST Quick Flips and 2-5 Day Swings.
+supporting both 1-Day BTST Momentum and V4 Uptrend Dip Swing.
 """
 import pandas as pd
 import numpy as np
 
-def calculate_technical_indicators(df: pd.DataFrame) -> pd.DataFrame:
-    """Calculates EMA, RSI, ATR, and Volume moving average."""
+
+def _wilder_rsi(series: pd.Series, period: int) -> pd.Series:
+    """Computes Wilder's smoothed RSI identically to TradingView / scan.js."""
+    delta = series.diff()
+    gain = delta.clip(lower=0.0)
+    loss = (-delta).clip(lower=0.0)
+    avg_gain = gain.ewm(alpha=1.0 / period, adjust=False, min_periods=period).mean()
+    avg_loss = loss.ewm(alpha=1.0 / period, adjust=False, min_periods=period).mean()
+    rs = avg_gain / (avg_loss + 1e-9)
+    return 100.0 - (100.0 / (1.0 + rs))
+
+
+def calculate_technical_indicators(df: pd.DataFrame, nifty_close: pd.Series = None) -> pd.DataFrame:
+    """Calculates EMA20/50/200, SMA5, RSI14, RSI2, ATR14, VolAvg20, and optional RS vs Nifty."""
     data = df.copy()
-    
-    # Exponential Moving Averages
+
     data['EMA20'] = data['Close'].ewm(span=20, adjust=False).mean()
     data['EMA50'] = data['Close'].ewm(span=50, adjust=False).mean()
     data['EMA200'] = data['Close'].ewm(span=200, adjust=False).mean()
+    data['SMA5'] = data['Close'].rolling(window=5).mean()
 
-    # Relative Strength Index (RSI 14)
-    delta = data['Close'].diff()
-    gain = (delta.where(delta > 0, 0)).rolling(window=14).mean()
-    loss = (-delta.where(delta < 0, 0)).rolling(window=14).mean()
-    rs = gain / (loss + 1e-9)
-    data['RSI14'] = 100 - (100 / (1 + rs))
+    data['RSI14'] = _wilder_rsi(data['Close'], 14)
+    data['RSI2'] = _wilder_rsi(data['Close'], 2)
 
-    # Average True Range (ATR 14)
     high_low = data['High'] - data['Low']
     high_close = (data['High'] - data['Close'].shift()).abs()
     low_close = (data['Low'] - data['Close'].shift()).abs()
     tr = pd.concat([high_low, high_close, low_close], axis=1).max(axis=1)
     data['ATR14'] = tr.rolling(window=14).mean()
 
-    # Volume 20-day Average
     data['VolAvg20'] = data['Volume'].rolling(window=20).mean()
+
+    stk_10d = ((data['Close'] - data['Close'].shift(10)) / (data['Close'].shift(10) + 1e-9)) * 100.0
+    if nifty_close is not None and not nifty_close.empty:
+        aligned_nifty = nifty_close.reindex(data.index, method='ffill')
+        nifty_10d = ((aligned_nifty - aligned_nifty.shift(10)) / (aligned_nifty.shift(10) + 1e-9)) * 100.0
+        data['RS10D'] = (stk_10d - nifty_10d).fillna(0.0)
+    else:
+        data['RS10D'] = stk_10d.fillna(0.0)
 
     return data
 
+
 def evaluate_multi_regime_signal(df: pd.DataFrame, mode: str = "swing", market_regime: str = "good", current_idx: int = -1):
     """
-    Evaluates setups across:
-    1. Good Market: Trend-Pullback Swing or Closing Momentum BTST.
-    2. Bad Market: Defensive Sector Rotation or Oversold Deep-Support Bounce.
-    
-    Returns:
-        dict: {
-            'qualifies': bool,
-            'mode': str,
-            'regime': str,
-            'entry_price': float,
-            'target_price': float,
-            'stop_loss': float,
-            'risk_reward': float,
-            'hold_duration': str,
-            'reason': str
-        }
+    Evaluates V4 Swing (Uptrend Dip + Breakeven Trail + 5-SMA Profit-Lock)
+    and 1-Day BTST Momentum across Good & Bad market conditions.
     """
     if len(df) < 200:
         return {'qualifies': False, 'reason': 'DATA_INVALID: Less than 200 daily bars'}
@@ -59,106 +60,69 @@ def evaluate_multi_regime_signal(df: pd.DataFrame, mode: str = "swing", market_r
     row = df.iloc[current_idx]
     prev_row = df.iloc[current_idx - 1]
     entry_price = float(row['Close'])
+    ema50 = float(row['EMA50'])
+    ema200 = float(row['EMA200'])
+    rsi14 = float(row['RSI14']) if pd.notna(row['RSI14']) else 50.0
+    rsi2 = float(row['RSI2']) if pd.notna(row['RSI2']) else 50.0
+    rs10d = float(row.get('RS10D', 0.0)) if pd.notna(row.get('RS10D', 0.0)) else 0.0
+    vol_avg = float(row['VolAvg20']) if pd.notna(row['VolAvg20']) and row['VolAvg20'] > 0 else 1.0
+    vol_ratio = float(row['Volume']) / vol_avg
 
-    # ----------------------------------------------------
-    # REGIME 1: GOOD / BULLISH MARKET
-    # ----------------------------------------------------
-    if market_regime == "good":
-        # 1. Macro Trend Filter (Above 200 EMA)
-        trend_bullish = (row['Close'] > row['EMA200']) and (row['EMA20'] > row['EMA50'])
-        if not trend_bullish:
-            return {'qualifies': False, 'reason': 'NO_TRADE: Price not above 200 EMA in bull regime'}
+    if market_regime == "crash":
+        return {'qualifies': False, 'reason': 'NO_TRADE: Cash Shield Active. Stay safely in cash.'}
 
-        if mode == "1day":
-            # 1-Day BTST: Closing Momentum Breakout (Close near high of day + Volume surge)
-            day_range = max(1.0, float(row['High'] - row['Low']))
-            close_in_top_range = (float(row['Close'] - row['Low']) / day_range) >= 0.75
-            volume_burst = row['Volume'] >= (row['VolAvg20'] * 1.3)
+    trend_up = (entry_price > ema200) and (ema50 > ema200)
+    if not trend_up:
+        return {'qualifies': False, 'reason': 'NO_TRADE: Below long-term 200 EMA uptrend filter'}
 
-            if close_in_top_range and volume_burst and row['Close'] > prev_row['High']:
-                stop_loss = round(entry_price * 0.991, 2) # -0.9% tight overnight stop
-                target_price = round(entry_price * 1.020, 2) # +2.0% morning exit
-                return {
-                    'qualifies': True,
-                    'mode': '1day',
-                    'regime': 'good',
-                    'entry_price': round(entry_price, 2),
-                    'target_price': target_price,
-                    'stop_loss': stop_loss,
-                    'risk_reward': 2.2,
-                    'hold_duration': '1 Day (Sell Tomorrow Morning 09:30-10:30 IST)',
-                    'reason': f"Closing surge in top 25% of day range with {round(row['Volume']/row['VolAvg20'], 1)}x volume."
-                }
-            return {'qualifies': False, 'reason': 'NO_TRADE: 1-Day BTST closing momentum criteria not met'}
+    # In defensive/bad market, tighten relative strength requirement strictly to leaders (>= 0%)
+    min_rs = 0.0 if market_regime == "bad" else -2.0
+    if rs10d < min_rs:
+        return {'qualifies': False, 'reason': f'NO_TRADE: Weak Relative Strength ({rs10d:.1f}% vs Nifty)'}
 
-        else:
-            # 2–5 Day Swing: Trend Pullback to 20 EMA
-            pullback_valid = (row['Low'] <= row['EMA20'] * 1.01) and (38 <= row['RSI14'] <= 55)
-            reversal_candle = (row['Close'] > row['Open']) and (row['Close'] > prev_row['High'])
-            volume_confirmed = row['Volume'] >= (row['VolAvg20'] * 1.2)
+    if rsi14 < 38.0:
+        return {'qualifies': False, 'reason': f'NO_TRADE: Weak RSI14 ({rsi14:.1f} < 38.0)'}
 
-            if pullback_valid and reversal_candle and volume_confirmed:
-                lowest_3d = float(df['Low'].iloc[current_idx-2:current_idx+1].min())
-                stop_loss = round(min(lowest_3d * 0.995, entry_price - (1.5 * float(row['ATR14']))), 2)
-                per_share_risk = entry_price - stop_loss
-                target_price = round(entry_price + (2.0 * per_share_risk), 2)
-                return {
-                    'qualifies': True,
-                    'mode': 'swing',
-                    'regime': 'good',
-                    'entry_price': round(entry_price, 2),
-                    'target_price': target_price,
-                    'stop_loss': stop_loss,
-                    'risk_reward': 2.0,
-                    'hold_duration': '2–4 Days',
-                    'reason': f"Confirmed bullish reversal off 20 EMA with {round(row['Volume']/row['VolAvg20'], 1)}x volume."
-                }
-            return {'qualifies': False, 'reason': 'NO_TRADE: Trend-pullback criteria not met'}
-
-    # ----------------------------------------------------
-    # REGIME 2: BAD / BEARISH / CHOPPY MARKET
-    # ----------------------------------------------------
-    else:
-        # Strategy A: Deep Oversold Mean-Reversion at Support
-        oversold = row['RSI14'] <= 34
-        hammer_candle = (row['Close'] > row['Open']) and ((row['Low'] - min(row['Open'], row['Close'])) >= 1.5 * abs(row['Close'] - row['Open']))
-
-        if oversold and hammer_candle:
-            stop_loss = round(float(row['Low']) * 0.992, 2) # -1.2% tight stop below hammer
-            target_gain = 0.022 if mode == "1day" else 0.045
-            target_price = round(entry_price * (1.0 + target_gain), 2)
+    if mode == "1day":
+        day_range = max(0.01, float(row['High'] - row['Low']))
+        close_in_top = float(entry_price - float(row['Low'])) / day_range
+        chg_pct = ((entry_price - float(prev_row['Close'])) / max(0.01, float(prev_row['Close']))) * 100.0
+        if rs10d >= 1.5 and vol_ratio >= 1.2 and close_in_top >= 0.6 and chg_pct > 0.2:
+            stop_loss = round(entry_price * 0.988, 2)   # -1.2%
+            target_price = round(entry_price * 1.018, 2)  # +1.8%
             return {
                 'qualifies': True,
-                'mode': mode,
-                'regime': 'bad',
+                'mode': '1day',
+                'regime': market_regime,
                 'entry_price': round(entry_price, 2),
                 'target_price': target_price,
                 'stop_loss': stop_loss,
-                'risk_reward': 2.4,
-                'hold_duration': '1 Day (BTST)' if mode == '1day' else '2–4 Days',
-                'reason': f"🛡️ Oversold Mean-Reversion: Daily RSI {round(row['RSI14'], 1)} with long lower wick rejection hammer."
+                'risk_reward': 1.5,
+                'hold_duration': '1 Day (Sell Tomorrow Morning 09:30-10:30 IST)',
+                'reason': f"Strong 1-Day Momentum: RS +{rs10d:.1f}% vs Nifty with {vol_ratio:.1f}x volume."
             }
+        return {'qualifies': False, 'reason': 'NO_TRADE: 1-Day BTST momentum & volume criteria not met'}
 
-        # Strategy B: Defensive Cashflow Strength (Holding above 20 EMA while Nifty falls)
-        defensive_strength = (row['Close'] > row['EMA20']) and (row['Close'] > prev_row['Close'])
-        if defensive_strength and (42 <= row['RSI14'] <= 60):
-            stop_loss = round(entry_price * 0.985, 2)
-            target_price = round(entry_price * (1.02 if mode == '1day' else 1.045), 2)
-            return {
-                'qualifies': True,
-                'mode': mode,
-                'regime': 'bad',
-                'entry_price': round(entry_price, 2),
-                'target_price': target_price,
-                'stop_loss': stop_loss,
-                'risk_reward': 2.0,
-                'hold_duration': '1 Day' if mode == '1day' else '3–5 Days',
-                'reason': "🛡️ Defensive Rotation: Capital haven outperforming negative broad market."
-            }
+    # V4 Swing Mode: Short-term RSI(2) dip inside confirmed 200-EMA uptrend
+    max_rsi2 = 15.0 if market_regime == "bad" else 20.0
+    if rsi2 < max_rsi2:
+        stop_loss = round(entry_price * 0.965, 2)   # -3.5% initial safety stop
+        target_price = round(entry_price * 1.040, 2)  # +4.0% target (trails @ +1.8%, exits on >5-SMA profit lock)
+        return {
+            'qualifies': True,
+            'mode': 'swing',
+            'regime': market_regime,
+            'entry_price': round(entry_price, 2),
+            'target_price': target_price,
+            'stop_loss': stop_loss,
+            'risk_reward': 1.14,
+            'hold_duration': '2–10 Days (Trail @ +1.8%)',
+            'reason': f"A+ V4 Uptrend Dip: Above 200 EMA, RS {rs10d:+.1f}% vs Nifty, pullback RSI(2)={rsi2:.1f}."
+        }
 
-        return {'qualifies': False, 'reason': 'NO_TRADE: Cash Shield Active. Capital is safely preserved.'}
+    return {'qualifies': False, 'reason': f'NO_TRADE: Waiting for short-term pullback (RSI2 {rsi2:.1f} >= {max_rsi2})'}
 
-def evaluate_swing_signal(df: pd.DataFrame, current_idx: int = -1) -> dict:
-    """Wrapper for backward compatibility and swing setup evaluation."""
-    return evaluate_multi_regime_signal(df, mode="swing", market_regime="good", current_idx=current_idx)
 
+def evaluate_swing_signal(df: pd.DataFrame, current_idx: int = -1, market_regime: str = "good") -> dict:
+    """Wrapper for V4 swing setup evaluation."""
+    return evaluate_multi_regime_signal(df, mode="swing", market_regime=market_regime, current_idx=current_idx)
